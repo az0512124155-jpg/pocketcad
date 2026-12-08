@@ -30,6 +30,7 @@ under LICENSE-BRAND: read it before any rebranding of user-visible names or icon
 | Android app: WebView host serving the browser build offline from `assets/web` (`https://appassets.androidplatform.net`, `?webgl`) | `android/` |
 | CI: browser build → APK; headless checks (sketch, extrude, history edit, STEP, MCP) | `.github/workflows/pocketcad.yml`, `pocketcad/ci/` |
 | Upstream workflows parked (they need Blacksmith runners and upstream secrets) | `.github/upstream-workflows/` |
+| Native Android app (no WebView, owner's request 2026-12-08): NativeActivity loads `libpocketcad_android.so`, eframe + wgpu (Vulkan, else GLES) run the same `SolveApp`. Package `app.pocketcad.native`, installs beside the WebView app. Save/Export write to Android/data/app.pocketcad.native/files/PocketCAD (no file picker yet, task E). No usage statistics compiled in. Not yet known: soft keyboard text entry and pen-vs-finger detection under NativeActivity | `apps/pocketcad-android/`, `android-native/`, `.github/workflows/pocketcad-native.yml` (branch `native-android`; separate concurrency group so it never cancels the WebView build) |
 
 Known limits: panel blur runs only in the native desktop renderer (`docs/blur-behind.md`); in the
 browser build and so on Android, panels are translucent without blur.

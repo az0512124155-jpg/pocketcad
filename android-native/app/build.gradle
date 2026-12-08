@@ -1,0 +1,25 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+// PocketCAD as a native app: no WebView, no Java code. NativeActivity loads libpocketcad_android.so
+// (apps/pocketcad-android, built by cargo-ndk into src/main/jniLibs). A separate package from the
+// WebView app (android/), so both can be installed side by side.
+android {
+    namespace 'app.pocketcad.native'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'app.pocketcad.native'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}

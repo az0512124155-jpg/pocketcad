@@ -1,0 +1,6 @@
+<resources>
+    <!-- Full screen: the app draws edge to edge, so nothing covers its top bar. -->
+    <style name="NativeTheme" parent="android:style/Theme.Material.Light.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">#f3f4f6</item>
+    </style>
+</resources>

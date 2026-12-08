@@ -1,0 +1,32 @@
+[package]
+name = "pocketcad-android"
+description = "PocketCAD as a native Android app (no WebView): the SolidCraft engine and interface on the device's GPU"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# Android loads the app as a shared library (NativeActivity, android/native).
+crate-type = ["cdylib", "rlib"]
+
+# The workspace lints, except unsafe_code: denied, not forbidden, so that `android_main` can be
+# `#[unsafe(no_mangle)]` (the entry point NativeActivity calls). Keep the rest in sync.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The kernel and formats the web app ships; no usage statistics (nothing is sent to SolidCraft).
+solidcraft-engine = { workspace = true, features = ["solidcore", "mesh-convert", "cadir", "profile"] }
+solidcraft-ui-egui = { workspace = true }
+solidcraft-look = { workspace = true }
+solidcraft-viewport-gpu = { workspace = true }
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+android_logger = "0.15"
+log = { workspace = true }
