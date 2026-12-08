@@ -40,11 +40,13 @@ web-time = { workspace = true }
 tiny-skia = { workspace = true }
 image = { workspace = true, optional = true }
 
+# Text fields' context menu reads the system clipboard. Not on Android: the crate does not build there.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The blur's frame hook in our own window painter, and drawing a run of a frame (`render_run`).
 solidcraft-window-gpu = { workspace = true }
-# Text fields' context menu reads the system clipboard.
-arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The macOS menu bar (window_chrome::native_menu; MIT OR Apache-2.0, already in the tree through

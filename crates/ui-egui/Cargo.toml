@@ -124,11 +124,13 @@ proc-macro2 = { workspace = true }
 quote = { workspace = true }
 
 # Pictures pasted into the agent chat; already in the tree, with the same features, through
-# egui-winit's clipboard.
+# egui-winit's clipboard. Not on Android: the clipboard crate does not build there.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Our own window painter's frame hook, which the blur draws through (tests paint as it does).
 solidcraft-window-gpu = { workspace = true }
-arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 fontdb = { workspace = true }
 # Waits for wgpu error scopes when a plugin background effect is built.
 pollster = { workspace = true }
