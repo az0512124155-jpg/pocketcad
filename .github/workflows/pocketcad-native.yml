@@ -18,6 +18,8 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  # The first run filled the 14 GB disk; no debug info keeps target/ small.
+  CARGO_PROFILE_CI_DEBUG: "0"
 
 jobs:
   native-lib:
@@ -36,12 +38,15 @@ jobs:
       - uses: actions/checkout@v4
       # Not /usr/local/lib/android: the NDK lives there.
       - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache /usr/local/share/boost             /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell /usr/local/lib/node_modules             /usr/local/share/chromium /opt/microsoft /opt/google /opt/az
+          df -h / /mnt
       - name: Add swap
         run: |
           sudo swapoff -a || true
-          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2
-          sudo mkswap /swapfile2 && sudo swapon /swapfile2 && free -g
+          # On /mnt (the runner's second disk), so the build keeps / for itself.
+          sudo fallocate -l 12G /mnt/swapfile2 && sudo chmod 600 /mnt/swapfile2
+          sudo mkswap /mnt/swapfile2 && sudo swapon /mnt/swapfile2 && free -g
       - name: Size parallel compiles to memory
         run: scripts/ci/build-jobs.sh 4
       - name: Rust toolchain (rust-toolchain.toml) and the Android target
@@ -59,6 +64,7 @@ jobs:
           echo "NDK: $ANDROID_NDK_ROOT"
           cargo ndk -t ${{ matrix.abi }} --platform 26 -o jniLibs build --profile ci -p pocketcad-android
           ls -la jniLibs/${{ matrix.abi }}
+          df -h /
       - uses: actions/upload-artifact@v4
         with:
           name: jniLibs-${{ matrix.abi }}
