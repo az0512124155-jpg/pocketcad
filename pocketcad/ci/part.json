@@ -1,0 +1,7 @@
+{"commands": [
+  {"command": "parameters.change", "params": {"name": "height", "expression": "20 mm"}},
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "Base"}},
+  {"command": "sketch.line", "params": {"points": [[0, 0], [40, 0], [40, 30], [0, 30]], "closed": true}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"distance": "height", "body_name": "Block"}}
+]}

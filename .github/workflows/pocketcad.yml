@@ -1,0 +1,118 @@
+# PocketCAD builds run here, not on a developer's computer: the browser build, the Android APK
+# that bundles it, and the headless checks (sketch, extrude, history edit, STEP export, MCP).
+name: PocketCAD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pocketcad-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    name: Browser build
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Size parallel compiles to memory
+        run: scripts/ci/build-jobs.sh 3
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+      - name: Install trunk
+        env:
+          TRUNK_VERSION: v0.21.14
+          TRUNK_SHA256: f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          archive="$RUNNER_TEMP/trunk.tar.gz"
+          curl -fsSL --retry 5 -o "$archive" "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$TRUNK_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build the browser app
+        working-directory: apps/solidcraft-web
+        # The `ci` profile (no LTO) fits the standard runner's memory and time.
+        run: trunk build --cargo-profile ci --public-url ./
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocketcad-web
+          path: dist/web
+          retention-days: 14
+
+  android:
+    name: Android APK
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pocketcad-web
+          path: android/app/src/main/assets/web
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Build the APK
+        working-directory: android
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketCAD-Android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+  checks:
+    name: Sketch, extrude, history edit, STEP, MCP
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Size parallel compiles to memory
+        run: scripts/ci/build-jobs.sh 3
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli
+      - name: Build solidcraft-cli
+        run: cargo build --profile ci -p solidcraft-cli
+      - name: Sketch + extrude, then change the height in history, export STEP
+        run: |
+          cli=target/ci/solidcraft-cli
+          mkdir -p out
+          $cli run pocketcad/ci/part.json --out out/part-20.step | tee out/run-20.txt
+          $cli run pocketcad/ci/part-edited.json --out out/part-35.step | tee out/run-35.txt
+          head -1 out/part-20.step | grep -q "ISO-10303-21" && head -1 out/part-35.step | grep -q "ISO-10303-21"
+          ! cmp -s out/part-20.step out/part-35.step
+          echo "STEP files written; the history edit changed the exported solid."
+      - name: Modeling operation through MCP (headless server)
+        run: python3 pocketcad/ci/mcp_probe.py target/ci/solidcraft-cli | tee out/mcp.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pocketcad-checks
+          path: out
+          retention-days: 14
