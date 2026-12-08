@@ -6,7 +6,7 @@ plugins {
 // (apps/pocketcad-android, built by cargo-ndk into src/main/jniLibs). A separate package from the
 // WebView app (android/), so both can be installed side by side.
 android {
-    namespace 'app.pocketcad.native'
+    namespace 'app.pocketcad.nativeapp'
     compileSdk 36
 
     defaultConfig {
