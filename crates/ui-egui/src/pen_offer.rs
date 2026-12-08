@@ -102,6 +102,8 @@ mod tests {
     fn with_a_pen() -> Harness {
         let mut h = Harness::new();
         h.app.home.open = false;
+        // PocketCAD starts with Pencil mode on; the offer is for someone who turned it off.
+        h.app.preferences.pencil_mode = false;
         let mut frame = PointerFrame::default();
         frame.push(PointerEvent {
             buttons: 1,

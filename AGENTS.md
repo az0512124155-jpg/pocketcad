@@ -25,6 +25,7 @@ under LICENSE-BRAND: read it before any rebranding of user-visible names or icon
 | PocketCAD theme (light, graphite ink, soft blue `#3f6ea6`, panel opacity 88 %, blur 14 px) | `crates/look/themes/pocketcad.json` (built from `cupertino.json`) |
 | Default theme = `pocketcad` | `crates/ui-egui/src/prefs/fields/appearance.rs` |
 | Selection-aware actions on by default (quick menu opens after picking a face/edge) | `crates/ui-egui/src/prefs/fields/navigation.rs`, test in `quick_menu_tests.rs` |
+| Pencil mode on by default: pen taps select/toggle, pen double-tap takes the whole body or sketch, fingers navigate, palm rejection while the pen is down (web app, so also Android). The "turn on Pencil mode" offer no longer appears unless the user turned it off | `crates/ui-egui/src/prefs/fields/pen.rs`; tests in `navigation.rs`, `pen_offer.rs`; CI job `ui-tests` |
 | Android app: WebView host serving the browser build offline from `assets/web` (`https://appassets.androidplatform.net`, `?webgl`) | `android/` |
 | CI: browser build → APK; headless checks (sketch, extrude, history edit, STEP, MCP) | `.github/workflows/pocketcad.yml`, `pocketcad/ci/` |
 | Upstream workflows parked (they need Blacksmith runners and upstream secrets) | `.github/upstream-workflows/` |
@@ -35,11 +36,12 @@ browser build and so on Android, panels are translucent without blur.
 ### Open work, split so agents do not collide (one agent per row; touch only its files)
 | # | Task | Files | Done when |
 |---|---|---|---|
-| A | Tablet layout pass: compact floating toolbar sized for touch and pen (≥ 44 px targets on coarse pointers), panels collapsed by default so the model gets most of the screen | `crates/ui-egui/src/toolbar.rs`, `ribbon*.rs`, `crates/ui-kit/src/panel*.rs` | screenshots from the APK on a tablet-size screen, before/after |
+| A | Tablet layout pass: compact floating toolbar sized for touch and pen (≥ 44 px targets on coarse pointers), panels collapsed by default so the model gets most of the screen. Seen in the original at 884×736 (unfolded Pixel Fold): ribbon labels truncate ("Cham…", "Para…"), the Sheet Metal tab is cut to "She", and the Browser panel takes ~¼ of the width | `crates/ui-egui/src/toolbar.rs`, `ribbon*.rs`, `crates/ui-kit/src/panel*.rs` | screenshots from the APK on a tablet-size screen, before/after |
 | B | Group advanced tools without hiding them (ribbon sections/overflow), no tool removed | ribbon/toolbar layout files only | every command still reachable; screenshot |
 | C | Projects screen for Android/web: list, open, rename, duplicate, delete-to-trash, version restore (the old PocketCAD had these; check what the browser build already offers first) | `apps/solidcraft-web/`, `crates/ui-egui/src/browser*.rs` | works in the APK, data survives an app restart |
 | D | Hebrew/RTL: add `he` to the catalogs and check mirrored layout | `assets/locales/`, `.agents/skills/solidcraft-ui-text/SKILL.md` | screenshot in Hebrew |
 | E | Android file flows: STEP/STL export through Save As, import through the file picker, on device | `android/` | exported file opens elsewhere; size and header checked |
+| G | Upstream services in the app bar and Privacy page: SolidCraft's usage statistics (asks first, then sends to SolidCraft), Donate, Discord and Report a bug point to SolidCraft. Owner decides: off, or pointed at PocketCAD. Do not ship PocketCAD sending data to SolidCraft's servers | app bar (`crates/ui-egui/src/toolbar.rs`, `app_bar*.rs`), privacy prefs | decision recorded here; screenshot |
 | F | MCP from outside the device to the app (free relay, token, permissions, Stop) without shell/file access | `crates/mcp/`, `android/` | a modeling op sent from a PC lands in the APK |
 
 Before coding a row: read the SolidCraft rules below and the skill for your area.

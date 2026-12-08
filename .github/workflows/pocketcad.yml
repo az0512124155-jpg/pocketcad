@@ -116,3 +116,23 @@ jobs:
           name: pocketcad-checks
           path: out
           retention-days: 14
+
+  ui-tests:
+    name: UI tests (changed defaults)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Size parallel compiles to memory
+        run: scripts/ci/build-jobs.sh 3
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ui-tests
+      # PocketCAD changes defaults (theme, quick menu, Pencil mode): SolidCraft's own UI tests
+      # must still pass with them.
+      - name: SolidCraft UI tests
+        run: cargo test --profile ci -p solidcraft-ui-egui --lib -- --test-threads 2

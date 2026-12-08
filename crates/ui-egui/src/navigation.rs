@@ -7164,7 +7164,7 @@ mod tests {
         use serde_json::json;
         let prefs: crate::prefs::Prefs = serde_json::from_value(json!({})).unwrap();
         assert!(!prefs.touchscreen_navigation);
-        assert!(!prefs.pencil_mode);
+        assert!(prefs.pencil_mode, "PocketCAD: Pencil mode is on by default");
         let mut app = crate::SolveApp::new(Default::default(), Default::default());
         crate::prefs::control(&mut app, &json!({"open":"Pen & Touch", "touchscreen_navigation":true})).unwrap();
         crate::prefs::control(&mut app, &json!({"button":"apply"})).unwrap();
