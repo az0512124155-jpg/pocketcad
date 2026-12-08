@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PocketCAD mark (assets/branding/pocketcad/pocketcad-mark.svg), centred in the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="2.6" android:scaleY="2.6" android:translateX="12.4" android:translateY="12.4">
+        <path
+            android:pathData="M16,6.5l8.5,4.6v9.8L16,25.5l-8.5,-4.6v-9.8z"
+            android:strokeColor="#F2F3F5"
+            android:strokeWidth="2"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M16,16v9.5M16,16l8.5,-4.9M16,16l-8.5,-4.9"
+            android:strokeColor="#8CF2F3F5"
+            android:strokeWidth="2"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M18.4,16a2.4,2.4 0,1 1,-4.8 0a2.4,2.4 0,1 1,4.8 0z"
+            android:fillColor="#5B8EF2" />
+    </group>
+</vector>

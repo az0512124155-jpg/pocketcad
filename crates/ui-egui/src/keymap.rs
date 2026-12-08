@@ -3166,7 +3166,7 @@ mod tests {
         h.frames(3);
         assert_eq!(h.app.preferences.keyboard_profile, "nx");
         // The note names the key as this platform writes it (the Command key on macOS).
-        let note = format!("{} for Show/Hide Selection is not used: SolidCraft keeps this key for itself.", crate::ui_kit::chord_label("Ctrl+W"));
+        let note = format!("{} for Show/Hide Selection is not used: PocketCAD keeps this key for itself.", crate::ui_kit::chord_label("Ctrl+W"));
         assert!(h.widget(&note).is_some(), "the left-out key is reported: {note}");
         h.app.keymap.filter = "view.fit".into();
         h.frames(3);
