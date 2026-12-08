@@ -54,10 +54,9 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: Build the native library
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        # The runner image sets ANDROID_NDK_ROOT (its newest NDK); cargo-ndk reads it.
         run: |
-          echo "NDK: $ANDROID_NDK_HOME"
+          echo "NDK: $ANDROID_NDK_ROOT"
           cargo ndk -t ${{ matrix.abi }} --platform 26 -o jniLibs build --profile ci -p pocketcad-android
           ls -la jniLibs/${{ matrix.abi }}
       - uses: actions/upload-artifact@v4
