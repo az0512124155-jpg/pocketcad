@@ -984,8 +984,10 @@ fn pill(ui: &mut egui::Ui, bar: Rect, rect: Rect, p: &Pill, h: &Handles, actions
     let rect = Rect::from_min_size(pos2(rect.left(), snap(bar.center().y - PILL_HEIGHT / 2.0)), vec2(rect.width(), PILL_HEIGHT));
     let x_rect = pill_close(rect);
     let main = Rect::from_min_max(rect.min, pos2(x_rect.left(), rect.bottom()));
-    let main_resp = ui.interact(main, ui.scope_id().with(("sc_pill", p.id)), Sense::click_and_drag());
-    let x_resp = ui.interact(x_rect, ui.scope_id().with(("sc_pill_hide", p.id)), Sense::click());
+    // Touch builds: the 20 pt capsule and its × take a 44 pt hit area (the bar is 48 pt tall).
+    let hit = |r: Rect| if crate::ribbon::TOUCH { Rect::from_center_size(r.center(), vec2(r.width().max(crate::ribbon::TOUCH_TARGET), crate::ribbon::TOUCH_TARGET)) } else { r };
+    let main_resp = ui.interact(hit(main), ui.scope_id().with(("sc_pill", p.id)), Sense::click_and_drag());
+    let x_resp = ui.interact(hit(x_rect), ui.scope_id().with(("sc_pill_hide", p.id)), Sense::click());
     main_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, p.name));
     x_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, p.hide_name));
     let (hot, hot_x) = (main_resp.hovered() || main_resp.has_focus() || x_resp.hovered(), x_resp.hovered() || x_resp.has_focus());
