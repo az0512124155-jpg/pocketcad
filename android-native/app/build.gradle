@@ -11,7 +11,8 @@ android {
 
     defaultConfig {
         applicationId 'app.pocketcad.native'
-        minSdk 26
+        // 29 (Android 10): the native library uses ELF thread-local storage; older bionic has 128 pthread keys and the app needs more.
+        minSdk 29
         targetSdk 35
         versionCode 1
         versionName '0.1.0'

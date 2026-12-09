@@ -99,7 +99,8 @@ macro_rules! layout_preferences {
             history_last_stops_at_component: bool = false, PAGE_LAYOUT;
             /// A Play History button in the History controls, between Previous and Next (#3688). Off
             /// gives the four controls History had before; right-clicking the controls toggles it too.
-            history_play_button: bool = true, PAGE_LAYOUT;
+            /// PocketCAD tablet builds start without it, for a calmer History bar.
+            history_play_button: bool = !crate::prefs::TABLET_DEFAULTS, PAGE_LAYOUT;
             /// Whether vertical History lists a sketch under the feature built from it.
             history_sketches: HistorySketches = HistorySketches::default(), PAGE_LAYOUT;
             /// The History controls (First, Back, Forward, Last) step through the features the bottom bar
@@ -149,8 +150,9 @@ macro_rules! layout_preferences {
             /// Show the ribbon's panel drop-downs as a grid of large icons, their names in the tooltips,
             /// instead of the shared menu's rows (#4739, #25167).
             ribbon_icon_grid: bool = false, PAGE_LAYOUT;
-            /// Show command names beneath ribbon icons, independently of workspace layout.
-            ribbon_labels: bool = true, PAGE_LAYOUT;
+            /// Show command names beneath ribbon icons, independently of workspace layout. PocketCAD tablet
+            /// builds start with icons only and each group's caption, so the Model tab fits a tablet.
+            ribbon_labels: bool = !crate::prefs::TABLET_DEFAULTS, PAGE_LAYOUT;
             /// After a ribbon panel menu is open, hover another panel to switch to its menu.
             ribbon_menus_follow_hover: bool = false, PAGE_LAYOUT;
             /// Leave the commands the ribbon shows as buttons (pinned ones) out of its panel drop-downs,

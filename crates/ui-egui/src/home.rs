@@ -774,8 +774,6 @@ enum FileAction {
     Shortcuts,
     Crashes,
     About,
-    /// Open this link of [`crate::links::LINKS`] in the browser.
-    Link(&'static str),
     /// Recover (true) or discard the recoverable design at this index.
     Recovery(usize, bool),
     /// Ask, then discard every recoverable design (the banner's Discard all).
@@ -864,6 +862,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             want(&mut app.home, path);
         }
     }
+    let touch = touch_device(ui.ctx());
     let page = start_page::Page {
         id: "home",
         name: tr!(app, "ui.start_page").into(),
@@ -871,12 +870,13 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
         back: Some(start_page::Back {
             template: template!(app, "home.back").into(),
             document: app.session.doc.name.as_str().into(),
-            shortcut: "Esc".into(),
+            // No keyboard on a tablet: no key badge.
+            shortcut: if touch { "" } else { "Esc" }.into(),
             chosen: FileAction::Back,
             // The File view handles Escape above, after its own windows and questions.
             escape: false,
         }),
-        rail: rail(app),
+        rail: rail(app, touch),
         title: match app.home.section {
             Section::Start => app.tr_label("Start").into(),
             Section::Recovery => app.tr_label("Recover").into(),
@@ -891,7 +891,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             .into(),
         error: app.status.as_ref().filter(|(_, _, error)| *error).map(|(message, _, _)| message.as_str().into()),
         body: match app.home.section {
-            Section::Start => start_page::Body::Start(Box::new(start_body(app))),
+            Section::Start => start_page::Body::Start(Box::new(start_body(app, touch))),
             Section::Recovery => start_page::Body::Reviews(recovery_body(app)),
             Section::Export => start_page::Body::Tiles(export_tiles(app)),
         },
@@ -907,8 +907,16 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
 }
 
-/// SolidCraft's rail: Start, New, Open, Recover; the design's own entries; the app's.
-fn rail(app: &SolveApp) -> Vec<start_page::RailItem<'_, FileAction>> {
+/// A phone or tablet (Android, also inside the WebView, or iOS): touch only, no keyboard, so the
+/// File view shows no key hints and leaves out the keyboard-only entries.
+fn touch_device(ctx: &egui::Context) -> bool {
+    matches!(ctx.os(), egui::os::OperatingSystem::Android | egui::os::OperatingSystem::IOS)
+}
+
+/// PocketCAD's rail: Start, New, Open, Recover; the design's own entries; the app's. No
+/// donate/community links (owner's decision: off). On a touch device no key hints, and no
+/// Keyboard shortcuts or Crash reports (no keyboard; crash reports are a desktop feature).
+fn rail(app: &SolveApp, touch: bool) -> Vec<start_page::RailItem<'_, FileAction>> {
     let busy = app.file_picker_busy();
     let design = !crate::documents::active_is_blank(app);
     let primary = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
@@ -933,36 +941,27 @@ fn rail(app: &SolveApp) -> Vec<start_page::RailItem<'_, FileAction>> {
         ("home:crashes", tr!(app, "home.crashes").into(), String::new(), None, true, FileAction::Crashes),
         ("home:about", app.tr_label("About SolidCraft").into(), String::new(), None, true, FileAction::About),
     ];
-    let mut rail = Vec::with_capacity(nav.len() + 2 + crate::links::LINKS.len() + 1);
+    let mut rail = Vec::with_capacity(nav.len() + 2);
     for (index, (id, label, shortcut, section, enabled, chosen)) in nav.into_iter().enumerate() {
         if index == 4 || index == 8 {
             rail.push(start_page::RailItem::Separator);
         }
+        if touch && matches!(chosen, FileAction::Shortcuts | FileAction::Crashes) {
+            continue;
+        }
         rail.push(start_page::RailItem::Entry(start_page::RailEntry {
             id: id.into(),
             label,
-            shortcut: shortcut.into(),
+            shortcut: if touch { String::new() } else { shortcut }.into(),
             selected: section == Some(app.home.section),
             enabled: enabled && !busy,
             chosen,
         }));
     }
-    // Support and community links, always listed; the status bar's buttons are optional.
-    rail.push(start_page::RailItem::Separator);
-    for link in crate::links::LINKS {
-        rail.push(start_page::RailItem::Entry(start_page::RailEntry {
-            id: format!("home:{}", link.id).into(),
-            label: solidcraft_ui_text::tr_by_id(link.label).into(),
-            shortcut: String::new().into(),
-            selected: false,
-            enabled: true,
-            chosen: FileAction::Link(link.id),
-        }));
-    }
     rail
 }
 
-fn start_body(app: &SolveApp) -> start_page::Start<'_, FileAction> {
+fn start_body(app: &SolveApp, touch: bool) -> start_page::Start<'_, FileAction> {
     let banner = app.recoverable.first().filter(|_| !app.home.recovery_banner_hidden).map(|entry| {
         let filename = entry
             .path
@@ -987,10 +986,13 @@ fn start_body(app: &SolveApp) -> start_page::Start<'_, FileAction> {
         }
     });
     let shortcut = if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" };
-    let open_hint = tr!("home.open_hint", shortcut = shortcut);
+    let open_hint = if touch { tr!(app, "home.open_hint_touch").to_string() } else { tr!("home.open_hint", shortcut = shortcut) };
+    // The everyday start first (a new design in millimetres, Open, Import); the other new kinds follow.
     let tiles = [
         // A Unified design: everything in one .sc, as ever, first.
         ("home:new_mm", "new", tr!(app, "home.new_mm"), start_page::Label::from(tr!(app, "home.new_unified_hint")), true, FileAction::New("mm")),
+        ("home:open_tile", "open", tr!(app, "home.open"), open_hint.into(), false, FileAction::Open),
+        ("home:import", "import", tr!(app, "home.import"), tr!(app, "home.import_hint").into(), false, FileAction::Import),
         ("home:new_inches", "new", tr!(app, "home.new_inches"), tr!(app, "home.new_unified_inches_hint").into(), false, FileAction::New("in")),
         // A Linked design: parts, assemblies and drawings in files of their own that link.
         ("home:new_part", "box", tr!(app, "home.new_part"), tr!(app, "home.new_part_hint").into(), false, FileAction::NewPart),
@@ -1003,8 +1005,6 @@ fn start_body(app: &SolveApp) -> start_page::Start<'_, FileAction> {
             false,
             FileAction::NewDrawingFile,
         ),
-        ("home:open_tile", "open", tr!(app, "home.open"), open_hint.into(), false, FileAction::Open),
-        ("home:import", "import", tr!(app, "home.import"), tr!(app, "home.import_hint").into(), false, FileAction::Import),
     ]
     .into_iter()
     .map(|(id, icon, title, hint, primary, chosen)| start_page::Tile {
@@ -1301,7 +1301,6 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, action: FileAction) {
         }
         FileAction::Crashes => crate::help::run(app, ctx, "crashes"),
         FileAction::About => crate::help::run(app, ctx, "about"),
-        FileAction::Link(id) => crate::help::run(app, ctx, id),
         FileAction::Recovery(index, recover) => {
             if let Some(entry) = app.recoverable.get(index).cloned() {
                 crate::recovery_ui::apply(app, entry, recover);
@@ -2221,6 +2220,28 @@ mod tests {
         assert!(!h.app.home.open);
     }
 
+    /// On a tablet the rail keeps every working file action but leaves out the keyboard-only
+    /// entries; no build lists the donate/community links.
+    #[test]
+    fn file_view_on_a_touch_device_leaves_out_keyboard_entries_and_links() {
+        for (os, touch) in [(egui::os::OperatingSystem::Nix, false), (egui::os::OperatingSystem::Android, true)] {
+            let mut h = crate::scenario::Harness::new();
+            h.call("ui.resize", serde_json::json!({"width":1400,"height":900}));
+            h.ctx.set_os(os);
+            h.app.home.show(0);
+            h.frames(3);
+            for id in ["home:start", "home:new", "home:open", "home:recover", "home:save", "home:export", "home:settings", "home:about"] {
+                assert!(crate::scenario::handle_at(id).is_some(), "{id} is listed ({os:?})");
+            }
+            for id in ["home:shortcuts", "home:crashes"] {
+                assert_eq!(crate::scenario::handle_at(id).is_none(), touch, "{id} ({os:?})");
+            }
+            for id in ["home:kofi", "home:discord"] {
+                assert!(crate::scenario::handle_at(id).is_none(), "{id} is not listed ({os:?})");
+            }
+        }
+    }
+
     /// The entry that opens Preferences (Cmd / Ctrl + `,`) carries the window's own name
     /// (#8318): beside the File menu's "Preferences…" it read "Settings" for the same window.
     #[test]
@@ -2262,10 +2283,10 @@ mod tests {
         h.app.home.show(0);
         h.frames(5);
         let page = crate::scenario::rect_of("home:page").unwrap();
-        // The New tiles (a Unified design's two, then a Linked design's part, assembly and
-        // drawing), Open and Import, in reading order: rows of tiles that share their top.
+        // New design, Open and Import first, then inches and a Linked design's part, assembly and
+        // drawing, in reading order: rows of tiles that share their top.
         let tiles =
-            ["home:new_mm", "home:new_inches", "home:new_part", "home:new_assembly", "home:new_drawing_file", "home:open_tile", "home:import"];
+            ["home:new_mm", "home:open_tile", "home:import", "home:new_inches", "home:new_part", "home:new_assembly", "home:new_drawing_file"];
         let mut previous: Option<egui::Rect> = None;
         for id in tiles {
             let rect = crate::scenario::rect_of(id).unwrap();

@@ -2077,10 +2077,8 @@ fn the_links_stay_in_help_about_and_home_when_the_pills_are_off() {
     h.app.help.about = false;
     h.app.home.open = true;
     h.frames(3);
-    for (handle, url) in [("home:kofi", "https://ko-fi.com/bherbruck"), ("home:discord", "https://discord.gg/FtU4NQNVDH")] {
-        h.step(&json!({"click":{"handle":handle}})).unwrap();
-        assert_eq!(opened_url(&mut h).as_deref(), Some(url), "{handle}");
-    }
+    // PocketCAD's File view lists no donate or community links (owner's decision); Help and About keep them.
+    assert!(rect_of("home:kofi").is_none() && rect_of("home:discord").is_none());
 }
 
 #[test]

@@ -104,8 +104,13 @@ pub const COLLAPSED_WIDTH: f32 = 72.0;
 pub const PANEL_GAP: f32 = 1.0;
 pub const GROUP_HEIGHT: f32 = 86.0;
 pub const BUTTON_HEIGHT: f32 = 60.0;
-pub const ICON_BUTTON_HEIGHT: f32 = 36.0;
-pub const ICON_GROUP_HEIGHT: f32 = 62.0;
+/// PocketCAD's tablet builds (browser/Android), the same switch as `prefs::TABLET_DEFAULTS` in the
+/// app crate: finger-sized icon buttons and tab row, compact tabs, the right-hand groups trimmed
+/// first. Desktop keeps SolidCraft's sizes.
+pub const TOUCH: bool = cfg!(any(target_arch = "wasm32", target_os = "android"));
+/// Icon-only buttons are at least 40 points high on tablets, a fingertip target.
+pub const ICON_BUTTON_HEIGHT: f32 = if TOUCH { 40.0 } else { 36.0 };
+pub const ICON_GROUP_HEIGHT: f32 = ICON_BUTTON_HEIGHT + 26.0;
 
 pub const BUTTON_GAP: f32 = 3.0;
 pub const BUTTON_MIN_WIDTH: f32 = 54.0;
@@ -174,7 +179,9 @@ fn shrink(panels: &[PanelSize], room: f32) -> Option<Vec<Plan>> {
     // rightmost of equals), down to one button each. Galleries stay while any large button can go.
     while used(&plans) > room {
         let candidates = || plans.iter().enumerate().filter(|(_, p)| p.fit == Fit::Buttons && (p.shown > 1 || p.width() > COLLAPSED_WIDTH));
-        let most = |(i, a): &(usize, &Plan), (j, b): &(usize, &Plan)| a.shown.cmp(&b.shown).then(i.cmp(j));
+        // On tablets the rightmost panel gives first, so the everyday groups at the left (Sketch,
+        // Create, Modify) keep every button.
+        let most = |(i, a): &(usize, &Plan), (j, b): &(usize, &Plan)| if TOUCH { i.cmp(j) } else { a.shown.cmp(&b.shown).then(i.cmp(j)) };
         let pick = candidates().filter(|(_, p)| !p.gallery_shown() || p.shown > 2).max_by(most).or_else(|| candidates().max_by(most));
         let (i, _) = pick?;
         if let Some(p) = plans.get_mut(i) {
@@ -1037,7 +1044,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
 }
 
 /// The tab row's height.
-pub const TAB_ROW_HEIGHT: f32 = 30.0;
+pub const TAB_ROW_HEIGHT: f32 = if TOUCH { 36.0 } else { 30.0 };
 
 /// Where the tab row publishes its parts: each prefix is followed by a tab's id (or alias) or an
 /// action's id.
@@ -1142,7 +1149,8 @@ pub fn tab_style(t: &Tokens, accent: TabAccent, contextual: bool, active: bool, 
 /// The width of a tab or tab-row button labelled `label`.
 fn tab_width(ui: &egui::Ui, label: &str) -> f32 {
     let t = Tokens::get();
-    ui.painter().layout_no_wrap(label.to_string(), crate::type_face::semibold(t.font_button), t.text).size().x + 24.0
+    // Tighter on tablets, so every tab fits an 850-point row without scrolling Model out of view.
+    ui.painter().layout_no_wrap(label.to_string(), crate::type_face::semibold(t.font_button), t.text).size().x + if TOUCH { 16.0 } else { 24.0 }
 }
 
 /// Draws the tab row in `row`: the tabs (scrolled sideways when they don't fit), the + button,

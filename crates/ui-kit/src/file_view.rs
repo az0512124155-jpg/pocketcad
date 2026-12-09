@@ -89,6 +89,10 @@ pub struct SampleCard<'a> {
 /// Shared start-page surfaces. Every allocation is bounded by the caller's width.
 pub struct FileView;
 
+/// PocketCAD is tablet-first: the rail's rows are at least a fingertip tall (44 pt, Apple's and
+/// close to Android's 48 dp minimum at the scale egui runs at on tablets).
+pub(crate) const TOUCH_ROW: f32 = 44.0;
+
 impl FileView {
     pub fn page<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         let host = super::Container::new(ui.ctx(), super::Surface::Viewport);
@@ -214,7 +218,7 @@ impl FileView {
     pub fn nav_row(ui: &mut Ui, id: &str, label: &str, shortcut: &str, selected: bool, enabled: bool) -> Response {
         let t = Tokens::get();
         ui.add_enabled_ui(enabled, |ui| {
-            let (rect, response) = allocate(ui, id, ui.available_width(), t.file_nav_height, label);
+            let (rect, response) = allocate(ui, id, ui.available_width(), t.file_nav_height.max(TOUCH_ROW), label);
             if selected || response.hovered() || response.has_focus() {
                 ui.painter().rect_filled(rect, t.radius_lg, t.file_rail_hover);
             }
@@ -246,20 +250,26 @@ impl FileView {
 
     pub fn back_to(ui: &mut Ui, id: &str, template: &str, document: &str, shortcut: &str) -> Response {
         let t = Tokens::get();
-        let (rect, response) = allocate(ui, id, ui.available_width(), t.file_back_height, &template.replace("{name}", document));
+        let (rect, response) = allocate(ui, id, ui.available_width(), t.file_back_height.max(TOUCH_ROW), &template.replace("{name}", document));
         if response.hovered() || response.has_focus() {
             ui.painter().rect_filled(rect, t.radius_lg, t.file_rail_hover);
         }
         let inner = rect.shrink2(vec2(t.space_12, 0.0));
         let icon = Rect::from_center_size(pos2(inner.left() + t.form_icon_size / 2.0, inner.center().y), Vec2::splat(t.form_icon_size));
         crate::icons::paint_ink_mirrored(ui.painter(), icon, "chevron_right", t.file_rail_ink);
-        let key = ui.painter().layout_no_wrap(shortcut.to_owned(), FontId::monospace(t.font_small), t.file_rail_ink);
-        let key_rect = Rect::from_center_size(
-            pos2(inner.right() - (key.size().x + t.space_10) / 2.0, inner.center().y),
-            key.size() + vec2(t.space_10, t.space_4),
-        );
-        ui.painter().rect_stroke(key_rect, t.radius_sm, Stroke::new(1.0, t.file_rail_ink.gamma_multiply(0.5)), egui::StrokeKind::Inside);
-        paint_text(ui, key_rect.shrink2(vec2(t.space_4, 0.0)), shortcut, FontId::monospace(t.font_small), t.file_rail_ink, false);
+        // No key badge without a key (a touch device has no Escape key).
+        let key_rect = if shortcut.is_empty() {
+            Rect::from_min_max(pos2(inner.right(), inner.top()), inner.max)
+        } else {
+            let key = ui.painter().layout_no_wrap(shortcut.to_owned(), FontId::monospace(t.font_small), t.file_rail_ink);
+            let key_rect = Rect::from_center_size(
+                pos2(inner.right() - (key.size().x + t.space_10) / 2.0, inner.center().y),
+                key.size() + vec2(t.space_10, t.space_4),
+            );
+            ui.painter().rect_stroke(key_rect, t.radius_sm, Stroke::new(1.0, t.file_rail_ink.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+            paint_text(ui, key_rect.shrink2(vec2(t.space_4, 0.0)), shortcut, FontId::monospace(t.font_small), t.file_rail_ink, false);
+            key_rect
+        };
         let (before, after) = template.split_once("{name}").unwrap_or((template, ""));
         let mut job = egui::text::LayoutJob::default();
         for (text, font) in [

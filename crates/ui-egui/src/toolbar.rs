@@ -58,6 +58,8 @@ pub(crate) fn panel_shown(app: &SolveApp, tab: &str, panel: &str) -> bool {
 }
 
 pub use crate::ribbon::TAB_ROW_HEIGHT;
+// The ribbon kit sizes itself for tablets on the same builds that take the tablet defaults.
+const _: () = assert!(crate::ribbon::TOUCH == crate::prefs::TABLET_DEFAULTS);
 pub const RIBBON_HEIGHT: f32 = TAB_ROW_HEIGHT + GROUP_HEIGHT + 1.0;
 pub(crate) const WORKSPACE_WIDTH: f32 = 88.0;
 
@@ -262,6 +264,11 @@ const APP_BAR_HANDLES: app_bar::Handles<'static> = app_bar::Handles {
 };
 
 pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
+    // PocketCAD's browser and Android builds run on tablets: the compact bar (search beside
+    // Settings, the version in the Help menu) leaves the ribbon row and the bar calm.
+    if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+        app.header = HeaderLayout::COMPACT;
+    }
     let preview_layout = crate::app_bar_custom::preview(app, ui.ctx());
     let customizing = app.toolbar_custom.app_bar_customizing;
     let bar_height = crate::app_bar::height(customizing);

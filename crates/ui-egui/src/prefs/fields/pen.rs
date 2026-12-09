@@ -17,7 +17,7 @@ macro_rules! pen_preferences {
             /// Two-finger touchscreen rotation is opt-in.
             touch_twist_turns: bool = false, PAGE_PEN => check_id_help("prefs.touch_twist_turns", "prefs.touch_twist_turns_tip");
             /// Touchscreen drags orbit/pan; off preserves the mouse mapping's selection behavior.
-            touchscreen_navigation: bool = false, PAGE_PEN => check_tr("nav.touchscreen.label");
+            touchscreen_navigation: bool = true, PAGE_PEN => check_tr("nav.touchscreen.label");
         }
     };
 }

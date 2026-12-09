@@ -1563,6 +1563,11 @@ pub const DEFAULT_BROWSER_WIDTH: f32 = 250.0;
 /// split; the column clamps what the user drags so both cards keep their header and two rows.
 pub const DEFAULT_BROWSER_SHARE: f32 = 0.5;
 
+/// PocketCAD: the browser build (the Android app) and native Android are the tablet builds, which
+/// start with calmer panels (Browser folded to its header, a shorter navigation bar, no Play in
+/// History) so the model gets the screen. Desktop builds, and so the tests, keep SolidCraft's.
+pub const TABLET_DEFAULTS: bool = cfg!(any(target_arch = "wasm32", target_os = "android"));
+
 /// When a component's bodies sit in a Bodies folder of their own in the browser (#4217): each
 /// folder is one more level that pushes deep assemblies right. Only folders inside components
 /// fold; the design's own Bodies folder, and a folder hidden with its eye (its eye is the way
@@ -1687,7 +1692,7 @@ all_preferences! {
         render_inspector_width: f32 = 305.0;
         render_browser_side: String = "left".into();
         render_browser_width: f32 = 266.0;
-        browser_collapsed: bool = false;
+        browser_collapsed: bool = TABLET_DEFAULTS;
         agent_chat_side: String = "right".into();
         agent_chat_width: f32 = 380.0;
         agent_chat_minimized: bool = false;

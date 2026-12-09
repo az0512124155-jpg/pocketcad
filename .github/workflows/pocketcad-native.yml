@@ -49,20 +49,26 @@ jobs:
           sudo mkswap /mnt/swapfile2 && sudo swapon /mnt/swapfile2 && free -g
       - name: Size parallel compiles to memory
         run: scripts/ci/build-jobs.sh 4
-      - name: Rust toolchain (rust-toolchain.toml) and the Android target
+      # Nightly rebuilds std with real ELF thread-locals: stable std on Android uses one pthread key
+      # per thread_local!, and the app has more than bionic's 128, so it aborted in LazyKey::lazy_init.
+      - name: Nightly Rust with std sources
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add ${{ matrix.target }}
+          rustup toolchain install nightly-2026-12-07 --profile minimal --component rust-src
+          rustup target add ${{ matrix.target }} --toolchain nightly-2026-12-07
       - uses: Swatinem/rust-cache@v2
         with:
-          key: native-${{ matrix.abi }}
+          key: native-tls-${{ matrix.abi }}
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: Build the native library
         # The runner image sets ANDROID_NDK_ROOT (its newest NDK); cargo-ndk reads it.
+        env:
+          RUSTFLAGS: -Zhas-thread-local=yes -Ztls-model=global-dynamic
         run: |
           echo "NDK: $ANDROID_NDK_ROOT"
-          cargo ndk -t ${{ matrix.abi }} --platform 26 -o jniLibs build --profile ci -p pocketcad-android
+          cargo +nightly-2026-12-07 ndk -t ${{ matrix.abi }} --platform 29 -o jniLibs build --profile ci -p pocketcad-android -Zbuild-std=std,panic_abort
+          # The Android targets default to emulated TLS (__emutls_get_address, missing at load time).
+          if "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --undefined-only jniLibs/${{ matrix.abi }}/*.so | grep -q emutls; then echo "emulated TLS left in the library"; exit 1; fi
           ls -la jniLibs/${{ matrix.abi }}
           df -h /
       - uses: actions/upload-artifact@v4

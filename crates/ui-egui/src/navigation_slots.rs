@@ -106,8 +106,15 @@ pub(crate) const CATALOGUE: &[Slot] = &[
 /// the rest of the model is hidden.
 static HOST: Catalogue = Catalogue {
     slots: CATALOGUE,
-    default_bar: &["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"],
-    value_menus: &["selection_mode", "render_mode", "sheet_zoom"],
+    // PocketCAD tablet builds: fingers already orbit, pan and pinch-zoom, so the bar starts with
+    // view resets and the three menus; Orbit, Pan, Zoom and the rest stay in the bar's Customize.
+    default_bar: if crate::prefs::TABLET_DEFAULTS {
+        &["fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"]
+    } else {
+        &["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"]
+    },
+    // Tablet builds show the selection mode by its icon alone ("Show value" in Customize brings the text back).
+    value_menus: if crate::prefs::TABLET_DEFAULTS { &["render_mode", "sheet_zoom"] } else { &["selection_mode", "render_mode", "sheet_zoom"] },
     icon_menus: &["display"],
     strong: &["isolate"],
 };

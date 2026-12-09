@@ -64,7 +64,7 @@ fn file_tiles_are_fixed_height_bounded_and_disabled_actions_stay_inert() {
             let row = FileView::nav_row(ui, "file:save", "Save", "Ctrl+S", false, false);
             assert!(!row.enabled());
             assert!(!row.clicked());
-            assert_eq!(row.rect.height(), solidcraft_theme::Tokens::get().file_nav_height);
+            assert_eq!(row.rect.height(), solidcraft_theme::Tokens::get().file_nav_height.max(crate::file_view::TOUCH_ROW));
         });
     }
 }

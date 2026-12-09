@@ -372,7 +372,10 @@ impl Layout {
         }
         items.push(Placement { id: "separator:2".into(), zone: Zone::Start, shown: true });
         for id in ["donate", "discord", "assistant", "search", "settings", "help", "report", "version"] {
-            items.push(Placement { id: id.into(), zone: Zone::End, shown: true });
+            // PocketCAD: SolidCraft's Donate, Discord and bug report are off by default (they point at
+            // SolidCraft); still listed, so Customize can show them.
+            let shown = !matches!(id, "donate" | "discord" | "report");
+            items.push(Placement { id: id.into(), zone: Zone::End, shown });
         }
         Self { items }
     }
