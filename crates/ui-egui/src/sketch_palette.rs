@@ -699,6 +699,9 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     let tool_out = app.tool.is_some();
     let mut cancel = false;
     let mut slice_changed = false;
+    // The footer draws the view actions only off tablet; kept apart from `look` so the options
+    // closure can still write it (both closures borrow mutably).
+    let mut footer_view = (false, false);
     let mut tie = false;
     let mut start = None;
     // A group open for editing its contents: its name, and Close Group.
@@ -979,9 +982,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
         }
         cancel = cancel_button.clicked();
-        let (at, slice) = draw_view_actions(ui);
-        look = at;
-        slice_changed = slice;
+        footer_view = draw_view_actions(ui);
     };
     let at_top = crate::ui_kit::DialogButtons::current(&ctx) == crate::ui_kit::DialogButtons::Top;
     crate::ui_kit::scope(ui, |ui| {
@@ -1008,6 +1009,9 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         let content_top = if tablet { actions_top } else { top };
         crate::panel_runtime::report_content_extent(ui, content_top, options.content_size.y + footer_height, false);
     });
+    if !tablet {
+        (look, slice_changed) = footer_view;
+    }
     if set.is_none() && slice_changed {
         set = Some(("slice".into(), !opts.slice));
     }
