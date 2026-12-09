@@ -442,7 +442,9 @@ pub(super) fn draw_footer(
             }
         });
     });
-    let left_rect = egui::Rect::from_min_max(inner.min, egui::pos2((actions_left - t.space_8).max(inner.left()), inner.bottom()));
+    // The left slot takes the band's full height: its buttons are touch-sized and would be cut by the 10 pt inset above.
+    let left_rect =
+        egui::Rect::from_min_max(egui::pos2(inner.left(), band.top()), egui::pos2((actions_left - t.space_8).max(inner.left()), band.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         if let Some(label) = apply_label.filter(|_| confirm || secondary_left) {
             let marked = selected == Some(Action::Apply);

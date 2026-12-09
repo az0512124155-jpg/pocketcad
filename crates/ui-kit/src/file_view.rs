@@ -672,7 +672,9 @@ fn grid_geometry(available: f32, min_width: f32, count: usize) -> (usize, f32) {
 
 fn sample_height(ui: &Ui, width: f32, sample: &SampleCard<'_>) -> f32 {
     let t = Tokens::get();
-    let inner_width = (dimension(width) - t.space_10 * 2.0).max(0.0);
+    // The card lays its text out at the narrower of its width and the room left in a scroll area,
+    // so the height must be measured at that same width, or the description is cut off.
+    let inner_width = (dimension(width).min(dimension(ui.available_width())) - t.space_10 * 2.0).max(0.0);
     let title = ui.painter().layout(sample.title.to_owned(), crate::type_face::semibold(t.font_button), t.form_ink, inner_width);
     let description = ui.painter().layout(sample.description.to_owned(), FontId::proportional(t.font_body), t.file_dim, inner_width);
     t.file_sample_image_height + t.space_10 * 2.0 + t.space_8 * 2.0 + title.size().y + description.size().y

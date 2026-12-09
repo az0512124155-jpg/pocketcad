@@ -3067,7 +3067,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 "ui.reset_the_settings_on_this_page"
             }),
         },
-        sidebar_footer: Some((Tokens::get().space_24 * 2.0, crate::settings_profiles::sidebar)),
+        // The profile box plus its margins is taller on a tablet (touch-sized), so the list stops short of it.
+        sidebar_footer: Some((Tokens::get().space_24 * if crate::ribbon::TOUCH { 3.0 } else { 2.0 }, crate::settings_profiles::sidebar)),
         above_page: Some(|ui, app| {
             crate::policy::note(app, ui, "prefs:managed");
             panel_restore_banner(app, ui, &Tokens::get());

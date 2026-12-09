@@ -576,13 +576,17 @@ fn page_for_build(app: &mut SolveApp, ui: &mut egui::Ui, can_open_control: bool)
                 solidcraft_ui_registry::publish_handle("prefs:ai_features", response.rect.center());
                 ui_kit::help_icon(ui, tr!("ui.ai_show_features_note"));
             });
-            let locked = app.policy.locks("ai_toolbar_button");
-            ui.add_enabled_ui(app.preferences.ai_features && !cfg!(target_arch = "wasm32"), |ui| {
-                let response =
-                    crate::policy::row(ui, locked, |ui| ui_kit::checkbox(ui, tr!("ui.ai_toolbar_button"), &mut app.preferences.ai_toolbar_button))
-                        .backing_on_hover_text(tr!("ui.ai_toolbar_button_note"));
-                solidcraft_ui_registry::publish_handle("prefs:ai_toolbar_button", response.rect.center());
-            });
+            // A tablet shows the bar's Assistant button only with a service set up, so the checkbox waits for one.
+            if !crate::prefs::TABLET_DEFAULTS || !agents::entries(app).is_empty() {
+                let locked = app.policy.locks("ai_toolbar_button");
+                ui.add_enabled_ui(app.preferences.ai_features && !cfg!(target_arch = "wasm32"), |ui| {
+                    let response = crate::policy::row(ui, locked, |ui| {
+                        ui_kit::checkbox(ui, tr!("ui.ai_toolbar_button"), &mut app.preferences.ai_toolbar_button)
+                    })
+                    .backing_on_hover_text(tr!("ui.ai_toolbar_button_note"));
+                    solidcraft_ui_registry::publish_handle("prefs:ai_toolbar_button", response.rect.center());
+                });
+            }
             if cfg!(target_arch = "wasm32") {
                 ui_kit::text(ui, tr!("ui.agent_chat_desktop_only"), ui_kit::Text::Hint("desktop"));
             }
