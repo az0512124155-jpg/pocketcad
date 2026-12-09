@@ -420,7 +420,7 @@ pub fn tray_accent() -> (egui::Color32, egui::Color32) {
 }
 
 /// The bar's height: the window's title bar on desktop builds.
-pub const HEIGHT: f32 = 34.0;
+pub const HEIGHT: f32 = if crate::ribbon::TOUCH { ITEM_HEIGHT + 4.0 } else { 34.0 };
 
 /// Cards only paint into the existing gaps; editing never resizes the bar.
 pub fn height(_editing: bool) -> f32 {
@@ -1072,7 +1072,10 @@ pub fn show_with_offers(ui: &mut egui::Ui, data: &AppBar, bar: Rect, content: Re
         report: label_width,
         report_icon_only: data.report.icon_only,
         pills: data.pills.iter().map(|p| pill_width(ui.ctx(), p)).collect(),
-        search: data.search.then(|| (crate::CommandSearch::closed_width(ui.ctx(), data.search_shortcut), ITEM_HEIGHT)),
+        search: data.search.then(|| {
+            let width = if crate::ribbon::TOUCH { ITEM_HEIGHT } else { crate::CommandSearch::closed_width(ui.ctx(), data.search_shortcut) };
+            (width, ITEM_HEIGHT)
+        }),
         assistant: data.assistant,
         version: version.as_ref().map(|(_, galley)| galley.size().x),
         offered: offers.update,

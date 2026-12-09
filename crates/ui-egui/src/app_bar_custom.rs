@@ -6,6 +6,33 @@ use serde_json::{Value, json};
 use ui_kit::app_bar::{self, Control};
 use ui_kit::app_bar_items::{self, DragRelease, DropSlot, Layout, Preset, Zone};
 
+pub(crate) fn available(id: &str) -> bool {
+    available_on(id, crate::prefs::TABLET_DEFAULTS)
+}
+
+fn available_on(id: &str, tablet: bool) -> bool {
+    !tablet || (id != "assistant" && id.strip_prefix("quick:").map(str::trim) != Some("ui.assistant"))
+}
+
+pub(crate) fn quick_commands(app: &SolveApp) -> impl Iterator<Item = (&str, &'static solidcraft_engine::CommandSpec)> + '_ {
+    app.toolbar_custom.quick_access.iter().filter_map(|id| {
+        let command = solidcraft_engine::find_command(id)?;
+        (command.id != "ui.assistant" || available("quick:ui.assistant")).then_some((id.as_str(), command))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn tablet_app_bar_excludes_assistant_slots_and_legacy_pins() {
+    for id in ["assistant", "quick:ui.assistant", "quick: ui.assistant "] {
+        assert!(available_on(id, false));
+        assert!(!available_on(id, true));
+    }
+    for id in ["settings", "search", "save", "quick:solid.extrude"] {
+        assert!(available_on(id, true));
+    }
+}
+
 fn defaults(app: &SolveApp) -> Layout {
     Layout::default_for(app.toolbar_custom.quick_access.iter().map(String::as_str))
 }
@@ -37,7 +64,7 @@ struct Spring {
 
 pub(crate) fn items(app: &SolveApp, id: Option<&str>) -> Vec<Item> {
     let mut rows = Vec::new();
-    if let Some(id) = id.filter(|id| app.toolbar_custom.app_bar.editable(id)) {
+    if let Some(id) = id.filter(|id| available(id) && app.toolbar_custom.app_bar.editable(id)) {
         for (action, key, icon) in [
             ("hide", "ui.hide", "close"),
             ("start", "app_bar.move_start", "undo"),
@@ -66,6 +93,9 @@ pub(crate) fn locked(app: &SolveApp, id: &str) -> bool {
 }
 pub(crate) fn run(app: &mut SolveApp, p: &Value) {
     let id = p.get("item").and_then(Value::as_str).unwrap_or("");
+    if !available(id) {
+        return;
+    }
     if p.get("action").and_then(Value::as_str) == Some("hide") && locked(app, id) {
         app.set_status(tr!("policy.set_by_organization").to_string(), false);
         return;
@@ -99,6 +129,9 @@ pub(crate) fn preset(app: &mut SolveApp, value: Preset) {
     app.toolbar_custom.app_bar.set_preset(value, &defaults);
 }
 pub(crate) fn add(app: &mut SolveApp, id: &str) {
+    if !available(id) {
+        return;
+    }
     if matches!(id, "separator" | "space") {
         let defaults = defaults(app);
         app.toolbar_custom.app_bar.add_object(id, Zone::End, None, &defaults);
@@ -116,8 +149,8 @@ pub(crate) fn add(app: &mut SolveApp, id: &str) {
 /// saving the preview. Outside a card, the source is hidden and the chip follows the pointer.
 pub(crate) fn preview(app: &SolveApp, ctx: &egui::Context) -> Layout {
     let mut layout = app.toolbar_custom.app_bar.clone();
-    let drag = ctx.data(|d| d.get_temp::<Drag>(drag_key()));
-    let spring = ctx.data(|d| d.get_temp::<Spring>(spring_key()));
+    let drag = ctx.data(|d| d.get_temp::<Drag>(drag_key())).filter(|d| available(&d.id));
+    let spring = ctx.data(|d| d.get_temp::<Spring>(spring_key())).filter(|s| available(&s.id));
     let lifted = if app.toolbar_custom.app_bar_customizing {
         drag.as_ref()
             .filter(|d| d.active && d.slot.is_none())
@@ -146,6 +179,7 @@ pub(crate) fn preview(app: &SolveApp, ctx: &egui::Context) -> Layout {
             layout.set_shown(id, true, &defaults(app));
         }
     }
+    layout.items.retain(|p| available(&p.id));
     layout
 }
 fn spring(ctx: &egui::Context, drag: &Drag) {
@@ -236,7 +270,7 @@ pub(crate) fn bar(app: &mut SolveApp, ui: &mut egui::Ui, content: Rect, out: &ap
     if ui.input(|i| i.pointer.primary_pressed()) {
         ui.ctx().data_mut(|d| d.remove::<bool>(Id::unique("appbar_cancelled_press")));
     }
-    let mut drag = ui.ctx().data(|d| d.get_temp::<Drag>(drag_key()));
+    let mut drag = ui.ctx().data(|d| d.get_temp::<Drag>(drag_key())).filter(|d| available(&d.id));
     for item in &out.edit_items {
         let rect = Rect::from_min_max(pos2(item.left, content.top() + 1.0), pos2(item.right, content.bottom() - 1.0));
         if item.locked {
@@ -661,13 +695,14 @@ fn section(app: &mut SolveApp, ui: &mut egui::Ui, width: f32, key: &str, ids: &[
 fn body(app: &mut SolveApp, ui: &mut egui::Ui, width: f32, version: &str) {
     let t = solidcraft_theme::Tokens::get();
     let gap = t.space_24 + t.space_2;
+    let commands: Vec<_> =
+        ["documents", "home", "save", "undo", "redo", "assistant", "settings", "help"].into_iter().filter(|id| available(id)).collect();
     let sections = [
-        ("app_bar.commands", &["documents", "home", "save", "undo", "redo", "assistant", "settings", "help"][..]),
+        ("app_bar.commands", commands.as_slice()),
         ("app_bar.links", &["report", "donate", "discord", "version"][..]),
         ("app_bar.layout", &["separator", "space"][..]),
     ];
-    let quick: Vec<_> =
-        app.toolbar_custom.quick_access.iter().filter(|id| solidcraft_engine::find_command(id).is_some()).map(|id| format!("quick:{id}")).collect();
+    let quick: Vec<_> = quick_commands(app).map(|(id, _)| format!("quick:{id}")).collect();
     let quick_ids: Vec<_> = quick.iter().map(String::as_str).collect();
     // At narrow window sizes sections stack; a tile never shrinks below its cell width.
     if width < (TILE_WIDTH + 7.0) * 3.0 + gap * 2.0 {
@@ -809,8 +844,8 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         app.toolbar_custom.app_bar_customizing = false;
         ctx.request_repaint();
     }
-    let drag = ctx.data(|d| d.get_temp::<Drag>(drag_key()));
-    let mut returning = ctx.data(|d| d.get_temp::<Spring>(spring_key()));
+    let drag = ctx.data(|d| d.get_temp::<Drag>(drag_key())).filter(|d| available(&d.id));
+    let mut returning = ctx.data(|d| d.get_temp::<Spring>(spring_key())).filter(|s| available(&s.id));
     let lifted = if let Some(drag) = drag.filter(|d| d.active) {
         if drag.slot.is_none() {
             Some((drag.id, drag.pointer, drag.from_bar && drag.below))

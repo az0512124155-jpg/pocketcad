@@ -797,6 +797,10 @@ pub const SECTIONS: &[Section] = &[
         promoted: 3,
         ids: &["construct.plane", "construct.axis", "construct.point", "construct.plane.offset"],
     },
+    // PocketCAD tablets (the `ribbon::TOUCH` builds) keep Measure one tap away while modelling; it
+    // stays on Inspect too. Desktop keeps SolidCraft's Model tab.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    Section { tab: "MODEL", panel: "INSPECT", promoted: 1, ids: &["inspect.measure"] },
     // Only while a component other than the design is active (`toolbar::panel_shown`), pinned at
     // the right as FINISH SKETCH is. The next group comes after it when both show.
     Section { tab: "MODEL", panel: "ACTIVE COMPONENT", promoted: 1, ids: &["component.activate.parent"] },
@@ -1313,6 +1317,8 @@ pub(crate) fn legacy_render_destination(c: &CommandSpec) -> Option<(&'static str
     // A few shared commands have a canonical home that differs from their first occurrence.
     let primary = match c.id {
         "assembly.bom" => Some(("INSPECT", "CHECK")),
+        // Inspect › Measure stays its home; the tablet Model › Inspect group is a shortcut.
+        "inspect.measure" => Some(("INSPECT", "MEASURE")),
         "sheet.flat_pattern" => Some(("SHEET METAL", "FLAT")),
         "sheet.manage_rules" => Some(("MANAGE", "RULES")),
         "sheet.convert" | "solid.split_body" => Some(("MODEL", "MODIFY")),
