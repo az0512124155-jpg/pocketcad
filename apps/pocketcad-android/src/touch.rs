@@ -1,6 +1,21 @@
+//! Native Android touch handling: cancelled contacts, the soft keyboard gate, and the
+//! pointer-source stream (`PointerReader`) the pen/finger logic reads.
+//!
+//! The vendored winit forwards each MotionEvent's tool type on its `Touch`
+//! (`vendor/winit/src/event.rs`, `ToolType`; the Android backend fills it from
+//! `Pointer::tool_type()`), so `PointerReader` labels a contact a pen, a finger, an eraser,
+//! a mouse or a palm instead of guessing. From that stream pen taps, pen double-taps, finger
+//! navigation, palm rejection and pen-only sketch drags follow (docs/input-sources.md,
+//! "Adding a platform", steps 1-6; the logic is `pencil.rs` and `navigation.rs`).
+//! Barrel/eraser button bits and pen hover are not in a winit `Touch`, so a pen event here
+//! carries only the tip bit.
+
 #[cfg(target_os = "android")]
 use eframe::egui;
 use egui::{Context, Event, Id, PointerButton, PointerState, RawInput, TouchPhase};
+use solidcraft_ui_egui::input_sources::{MAX_CONTACTS, Phase, PointerEvent, PointerFrame, Source};
+use std::time::Instant;
+use winit::event::{ToolType, TouchPhase as WinitTouchPhase, WindowEvent};
 
 /// egui-winit emits PointerGone without a release when the primary touch cancels.
 pub(crate) fn cancel_pointer(ctx: &Context, raw: &mut RawInput) {
@@ -101,6 +116,196 @@ mod tests {
         assert!(!frame(vec![Event::PointerMoved(POS), button(true)]));
         assert!(frame([vec![button(false), Event::PointerGone, Event::PointerMoved(POS), button(true)], cancel().to_vec()].concat()));
         assert!(frame(vec![]));
+    }
+
+    fn winit_touch(id: u64, phase: WinitTouchPhase, x: f64, force: Option<winit::event::Force>, tool_type: ToolType) -> WindowEvent {
+        WindowEvent::Touch(winit::event::Touch {
+            device_id: winit::event::DeviceId::dummy(),
+            phase,
+            location: winit::dpi::PhysicalPosition::new(x, 40.0),
+            force,
+            tool_type,
+            id,
+        })
+    }
+
+    #[test]
+    fn tool_types_name_their_source() {
+        for (tool_type, source) in [
+            (ToolType::Finger, Some(Source::Touch)),
+            (ToolType::Stylus, Some(Source::Pen)),
+            (ToolType::Eraser, Some(Source::Eraser)),
+            (ToolType::Mouse, Some(Source::Mouse)),
+            (ToolType::Palm, None),
+            (ToolType::Unknown, Some(Source::Unknown)),
+        ] {
+            assert_eq!(source_for_tool_type(tool_type), source, "{tool_type:?}");
+        }
+    }
+
+    /// A stylus contact is a pen event (primary, tip bit, its pressure), its egui touch is
+    /// named a pen's, and a finger landing beside it is the second contact, not the primary.
+    #[test]
+    fn a_stylus_contact_is_a_pen_event_and_names_its_touch() {
+        let mut reader = PointerReader::default();
+        let pen = winit_touch(7, WinitTouchPhase::Started, 20.0, Some(winit::event::Force::Normalized(0.5)), ToolType::Stylus);
+        reader.note(&pen, 2.0);
+        let frame = reader.take();
+        assert_eq!(frame.events.len(), 1);
+        let e = &frame.events[0];
+        assert_eq!(
+            (e.source, e.id, e.is_primary, e.phase, e.buttons, e.button, e.sample.pos, e.sample.pressure),
+            (Source::Pen, 7, true, Phase::Down, 1, Some(0), egui::pos2(10.0, 20.0), Some(0.5))
+        );
+        assert_eq!(frame.touch_sources, vec![(egui::TouchId(7), Source::Pen)]);
+
+        let finger = winit_touch(8, WinitTouchPhase::Started, 60.0, None, ToolType::Finger);
+        reader.note(&finger, 2.0);
+        let frame = reader.take();
+        assert_eq!(frame.events.len(), 1);
+        assert_eq!((frame.events[0].source, frame.events[0].is_primary), (Source::Touch, false));
+
+        let moved = winit_touch(7, WinitTouchPhase::Moved, 24.0, Some(winit::event::Force::Normalized(0.75)), ToolType::Stylus);
+        reader.note(&moved, 2.0);
+        let frame = reader.take();
+        assert_eq!((frame.events[0].phase, frame.events[0].buttons), (Phase::Move, 1));
+
+        let lifted = winit_touch(7, WinitTouchPhase::Ended, 24.0, None, ToolType::Stylus);
+        reader.note(&lifted, 2.0);
+        let frame = reader.take();
+        assert_eq!((frame.events[0].phase, frame.events[0].buttons, frame.events[0].button), (Phase::Up, 0, Some(0)));
+    }
+
+    /// A palm makes no pointer event and names no touch source, and takes no contact's place;
+    /// a touch the platform did not name a tool for is `Unknown`, not a finger guessed from
+    /// its pressure.
+    #[test]
+    fn a_palm_emits_nothing_and_an_unnamed_tool_type_is_unknown() {
+        let mut reader = PointerReader::default();
+        for phase in [WinitTouchPhase::Started, WinitTouchPhase::Moved, WinitTouchPhase::Ended] {
+            let palm = winit_touch(9, phase, 20.0, Some(winit::event::Force::Normalized(1.0)), ToolType::Palm);
+            reader.note(&palm, 1.0);
+        }
+        assert!(reader.take().is_empty(), "a palm contact is platform-rejected before the app");
+
+        // The palm took no primary slot: the next contact down is the primary one.
+        let finger = winit_touch(8, WinitTouchPhase::Started, 60.0, None, ToolType::Finger);
+        reader.note(&finger, 1.0);
+        let frame = reader.take();
+        assert_eq!((frame.events.len(), frame.events[0].is_primary), (1, true));
+
+        for phase in [WinitTouchPhase::Started, WinitTouchPhase::Moved, WinitTouchPhase::Ended] {
+            let unnamed = winit_touch(9, phase, 20.0, Some(winit::event::Force::Normalized(1.0)), ToolType::Unknown);
+            reader.note(&unnamed, 1.0);
+        }
+        let frame = reader.take();
+        assert_eq!(frame.events.len(), 3);
+        assert!(frame.events.iter().all(|e| e.source == Source::Unknown));
+    }
+
+    /// Unusable scales and positions are dropped; losing the focus loses every contact.
+    #[test]
+    fn hostile_values_are_dropped_and_lost_focus_loses_contacts() {
+        let mut reader = PointerReader::default();
+        let nan = winit_touch(7, WinitTouchPhase::Started, f64::NAN, None, ToolType::Stylus);
+        reader.note(&nan, 1.0);
+        let valid = winit_touch(7, WinitTouchPhase::Started, 20.0, None, ToolType::Stylus);
+        reader.note(&valid, 0.0);
+        assert!(reader.take().is_empty());
+
+        reader.note(&valid, 1.0);
+        reader.note(&WindowEvent::Focused(false), 1.0);
+        let frame = reader.take();
+        assert_eq!(frame.events.len(), 1);
+        assert!(frame.lost);
+    }
+}
+
+/// The source a touch's tool type names, or `None` for a palm: no pointer event, as the
+/// platform already rejected it. The egui touch a palm still makes while a pen is down is
+/// `pencil::filter`'s palm rule's business. A tool type the platform does not give (or a
+/// future one) is `Unknown`, never a finger guessed from pressure or timing.
+pub(crate) fn source_for_tool_type(tool_type: ToolType) -> Option<Source> {
+    match tool_type {
+        ToolType::Finger => Some(Source::Touch),
+        ToolType::Stylus => Some(Source::Pen),
+        ToolType::Eraser => Some(Source::Eraser),
+        ToolType::Mouse => Some(Source::Mouse),
+        ToolType::Palm => None,
+        _ => Some(Source::Unknown),
+    }
+}
+
+/// Physical pixels to points; `None` for a scale or position that is not a usable number.
+fn points(x: f64, y: f64, pixels_per_point: f32) -> Option<egui::Pos2> {
+    let pos = egui::pos2(x as f32, y as f32) / pixels_per_point;
+    (pixels_per_point.is_finite() && pixels_per_point > 0.0 && pos.is_finite()).then_some(pos)
+}
+
+/// The window's touch events since the last frame, source and all, for
+/// `SolveApp::raw_input_hook_with_input` — the Android reader docs/input-sources.md asks
+/// for, beside the web (`pointer_stream.rs`) and desktop (`winit_pointers.rs`) ones.
+/// egui-winit still makes egui's own events from the same touches; this keeps the tool
+/// type they drop and names each egui touch's source with `note_touch_source`, so a pen's
+/// touch leaves the frame in Pencil mode's filter (its press stays, for tools) and out of
+/// touchscreen navigation (a pen drawing a sketch line does not drag the model), while a
+/// finger's touch stays for both. Barrel/eraser button bits and hover are not in a winit
+/// `Touch`, so a pen event here carries only the tip bit.
+pub(crate) struct PointerReader {
+    frame: PointerFrame,
+    start: Instant,
+    /// The touches down now, first first: the first is the primary one.
+    touches: Vec<u64>,
+}
+
+impl PointerReader {
+    /// Note one window event; a touch's source is the tool type winit put on it.
+    pub(crate) fn note(&mut self, event: &WindowEvent, pixels_per_point: f32) {
+        let time = self.start.elapsed().as_secs_f64();
+        match event {
+            WindowEvent::Touch(touch) => {
+                let Some(pos) = points(touch.location.x, touch.location.y, pixels_per_point) else { return };
+                let Some(source) = source_for_tool_type(touch.tool_type) else { return };
+                let phase = match touch.phase {
+                    WinitTouchPhase::Started => Phase::Down,
+                    WinitTouchPhase::Moved => Phase::Move,
+                    WinitTouchPhase::Ended => Phase::Up,
+                    WinitTouchPhase::Cancelled => Phase::Cancel,
+                };
+                if phase == Phase::Down && !self.touches.contains(&touch.id) && self.touches.len() < MAX_CONTACTS {
+                    self.touches.push(touch.id);
+                }
+                let is_primary = self.touches.first() == Some(&touch.id);
+                if matches!(phase, Phase::Up | Phase::Cancel) {
+                    self.touches.retain(|t| *t != touch.id);
+                }
+                self.frame.note_touch_source(egui::TouchId(touch.id), source);
+                // The same bits, so every winit id stays its own (ids past i64::MAX turn negative).
+                let id = i64::from_ne_bytes(touch.id.to_ne_bytes());
+                let mut e = PointerEvent::new(source, id, phase, pos, time);
+                e.is_primary = is_primary;
+                e.buttons = u16::from(matches!(phase, Phase::Down | Phase::Move));
+                e.button = matches!(phase, Phase::Down | Phase::Up).then_some(0);
+                e.sample.pressure = touch.force.map(|f| f.normalized() as f32);
+                self.frame.push(e);
+            }
+            WindowEvent::Focused(false) => {
+                self.touches.clear();
+                self.frame.lost = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// The events since the last frame, once.
+    pub(crate) fn take(&mut self) -> PointerFrame {
+        std::mem::take(&mut self.frame)
+    }
+}
+
+impl Default for PointerReader {
+    fn default() -> Self {
+        Self { frame: PointerFrame::default(), start: Instant::now(), touches: Vec::new() }
     }
 }
 

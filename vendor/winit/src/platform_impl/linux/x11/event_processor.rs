@@ -1412,6 +1412,8 @@ impl EventProcessor {
                     phase,
                     location,
                     force: None, // TODO
+                    // SolidCraft: Android-only tool type (see event::ToolType).
+                    tool_type: crate::event::ToolType::Unknown,
                     id,
                 }),
             };

@@ -292,6 +292,13 @@ SolidCraft changes:
   jumped back when the drag ended, and one opened on another screen did not come forward with
   its parent (#22313). A window with an explicit parent
   (`WindowAttributes::with_parent_window`) is a child window as in winit.
+- `src/event.rs` (`Touch::tool_type`, new `ToolType`), `src/platform_impl/android/mod.rs`,
+  and the other platforms' touch constructors: a touch carries what kind of tool made it
+  (finger, stylus, mouse, eraser or palm, or unknown). Android fills it from the MotionEvent
+  tool type (`Pointer::tool_type()`); every other platform reports `ToolType::Unknown` today.
+  Without it a pen was indistinguishable from a finger on Android, so pen taps, pen
+  double-taps, finger navigation and palm rejection could not work in a native (non-web)
+  Android host. eframe 0.37 requires winit 0.30, so this cannot come from a newer winit.
 
 ## occt-capi (MIT OR Apache-2.0; Open CASCADE itself LGPL-2.1-only WITH OCCT-exception-1.0)
 

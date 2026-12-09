@@ -306,6 +306,8 @@ impl ActiveEventLoop {
                                 device_id: RootDeviceId(DeviceId(device_id)),
                                 phase: TouchPhase::Moved,
                                 force: Some(force),
+                                // SolidCraft: Android-only tool type (see event::ToolType).
+                                tool_type: crate::event::ToolType::Unknown,
                                 location,
                             }),
                         },
@@ -412,6 +414,8 @@ impl ActiveEventLoop {
                                 device_id: RootDeviceId(DeviceId(device_id)),
                                 phase: TouchPhase::Started,
                                 force: Some(force),
+                                // SolidCraft: Android-only tool type (see event::ToolType).
+                                tool_type: crate::event::ToolType::Unknown,
                                 location,
                             }),
                         },
@@ -480,6 +484,8 @@ impl ActiveEventLoop {
                                 device_id: RootDeviceId(DeviceId(device_id)),
                                 phase: TouchPhase::Ended,
                                 force: Some(force),
+                                // SolidCraft: Android-only tool type (see event::ToolType).
+                                tool_type: crate::event::ToolType::Unknown,
                                 location,
                             }),
                         },
@@ -521,6 +527,8 @@ impl ActiveEventLoop {
                     device_id: RootDeviceId(DeviceId(device_id)),
                     phase: TouchPhase::Cancelled,
                     force: Some(force),
+                    // SolidCraft: Android-only tool type (see event::ToolType).
+                    tool_type: crate::event::ToolType::Unknown,
                     location,
                 }),
             });

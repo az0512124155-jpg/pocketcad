@@ -2124,6 +2124,8 @@ unsafe fn public_window_callback_inner(
                             },
                             location,
                             force: None, // WM_TOUCH doesn't support pressure information
+                            // SolidCraft: Android-only tool type (see event::ToolType).
+                            tool_type: crate::event::ToolType::Unknown,
                             id: input.dwID as u64,
                             device_id: DEVICE_ID,
                         }),
@@ -2276,6 +2278,8 @@ unsafe fn public_window_callback_inner(
                             },
                             location,
                             force,
+                            // SolidCraft: Android-only tool type (see event::ToolType).
+                            tool_type: crate::event::ToolType::Unknown,
                             id: pointer_info.pointerId as u64,
                             device_id: DEVICE_ID,
                         }),
