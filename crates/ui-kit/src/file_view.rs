@@ -93,7 +93,8 @@ pub struct FileView;
 /// close to Android's 48 dp minimum at the scale egui runs at on tablets).
 pub(crate) const TOUCH_ROW: f32 = 44.0;
 /// On tablet builds a recent design is a large, picture-led row a finger hits easily.
-const TOUCH_RECENT_ROW: f32 = 72.0;
+/// Tall enough that the thumbnail reads as a card a finger can pick, not a list line.
+const TOUCH_RECENT_ROW: f32 = 96.0;
 /// The rail's header on tablet builds: the app's mark and name, so the page reads as the app's own.
 const TOUCH_BRAND_HEIGHT: f32 = 56.0;
 /// A product name, not translated (as in the app bar).

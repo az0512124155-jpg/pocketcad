@@ -498,6 +498,10 @@ fn settle_search<H>(window: &mut State<H>) {
 /// The page body: the selected page, or while searching every page that has a match, each under
 /// its path, with the matches kept and outlined.
 fn page_body<S: Host>(ui: &mut Ui, host: &mut S, pages: &[Page<S>], options: &Options<'_, S>) {
+    if crate::ribbon::TOUCH {
+        // Tablet builds: checkboxes and buttons take their height from here, so each is fingertip-sized.
+        ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(crate::file_view::TOUCH_ROW);
+    }
     if let Some(above) = options.above_page {
         above(ui, host);
     }

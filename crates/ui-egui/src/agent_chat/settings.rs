@@ -587,8 +587,13 @@ fn page_for_build(app: &mut SolveApp, ui: &mut egui::Ui, can_open_control: bool)
                 ui_kit::text(ui, tr!("ui.agent_chat_desktop_only"), ui_kit::Text::Hint("desktop"));
             }
         });
+        // On a tablet nothing is installed to detect, so the detail sections wait until an AI service
+        // is configured. The service list itself stays, so the first one can still be added.
+        let detail = !crate::prefs::TABLET_DEFAULTS || !agents::entries(app).is_empty();
         ui.add_enabled_ui(app.preferences.ai_features && !cfg!(target_arch = "wasm32"), |ui| {
-            permissions_section(app, ui);
+            if detail {
+                permissions_section(app, ui);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let browsing = !crate::ui_kit::settings_search::querying(ui) || app.prefs_window.shell.section == crate::prefs::PAGE_ASSISTANT;
@@ -597,10 +602,12 @@ fn page_for_build(app: &mut SolveApp, ui: &mut egui::Ui, can_open_control: bool)
                 }
                 agents_section(app, ui);
             }
-            instructions_section(app, ui);
-            allowed_folders_section(app, ui);
-            panel_section(app, ui);
-            connecting_section(app, ui);
+            if detail {
+                instructions_section(app, ui);
+                allowed_folders_section(app, ui);
+                panel_section(app, ui);
+                connecting_section(app, ui);
+            }
         });
         ui.add_enabled_ui(app.preferences.ai_features, |ui| pointer_section(app, ui));
         if can_open_control {
