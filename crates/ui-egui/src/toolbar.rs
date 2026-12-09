@@ -343,7 +343,7 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                     .collect(),
                 search: search_in_header(app) && design_shown(app),
                 search_shortcut: palette_shortcut.as_deref(),
-                assistant: crate::app_bar_custom::available("assistant") && crate::agent_chat::app_bar_button_shown(app),
+                assistant: assistant_slot(crate::app_bar_custom::available("assistant"), crate::agent_chat::app_bar_button_shown(app)),
                 version: (app.header.version == VersionPlace::Header).then_some(app_bar::Version { text: &version, url: &url }),
                 handles: APP_BAR_HANDLES,
             };
@@ -2681,6 +2681,12 @@ fn quick_access_bar(app: &mut SolveApp, ui: &mut egui::Ui, bar: Rect, slots: &[(
             app.start_pinned(id, Some(br));
         }
     }
+}
+
+/// The Assistant's slot in the application bar: the bar's own slot rule and the Assistant's rule
+/// (`agent_chat::shown`, tablet provider and control-channel rules) must both allow it.
+fn assistant_slot(slot_available: bool, shown: bool) -> bool {
+    slot_available && shown
 }
 
 /// The chat panel's compact entry point. State stays in agent_chat; the bar only paints it.
@@ -9832,5 +9838,18 @@ mod quick_access_tests {
             "sketch.rectangle.three_point",
             "the ribbon's Rectangle button still starts its remembered choice"
         );
+    }
+}
+
+#[cfg(test)]
+mod assistant_slot_tests {
+    use super::assistant_slot;
+
+    #[test]
+    fn the_bar_slot_and_the_assistant_rule_must_both_allow_it() {
+        assert!(assistant_slot(true, true));
+        assert!(!assistant_slot(false, true), "tablet bar slot excludes the Assistant");
+        assert!(!assistant_slot(true, false), "no provider, or control channel on");
+        assert!(!assistant_slot(false, false));
     }
 }

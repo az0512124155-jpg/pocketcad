@@ -1579,9 +1579,106 @@ struct Question {
     claude_tool: Option<String>,
 }
 
-/// The AI features are on (the master switch in Settings → AI) and this is the desktop app.
+/// The AI features are on (the master switch in Settings → AI) and this is the desktop app, and on
+/// a tablet ([`tablet_allows`]) an AI provider is set up and the MCP control channel is off.
 pub fn shown(app: &SolveApp) -> bool {
-    app.preferences.ai_features && cfg!(not(target_arch = "wasm32"))
+    let tablet = tablet_allows(
+        cfg!(target_os = "android"),
+        crate::prefs::TABLET_DEFAULTS,
+        provider_configured(&agents::entries(app)),
+        control_channel_running(app.control_switch.status()),
+    );
+    app.preferences.ai_features && cfg!(not(target_arch = "wasm32")) && tablet
+}
+
+/// The tablet rule for the Assistant: native Android never shows it (no desktop AI programs there);
+/// other tablet builds show it only with a provider configured and while the control channel is off.
+fn tablet_allows(android: bool, tablet: bool, configured: bool, control_on: bool) -> bool {
+    !android && (!tablet || (configured && !control_on))
+}
+
+/// A provider is set up in Settings: an agent the user added, or an installed one that is signed in
+/// (or has its key in the environment).
+pub(crate) fn provider_configured(entries: &[agents::Entry]) -> bool {
+    entries.iter().any(|e| !e.found || matches!(e.login, "login_found" | "key" | "signed_in"))
+}
+
+/// The MCP control channel listens (or was started at launch).
+fn control_channel_running(status: crate::control_switch::Status) -> bool {
+    matches!(status, crate::control_switch::Status::Listening(_) | crate::control_switch::Status::FromLaunch(_))
+}
+
+#[cfg(test)]
+mod tablet_shown_tests {
+    use super::*;
+    use crate::agent_chat::agents::{Entry, Kind};
+
+    fn entry(found: bool, login: &'static str, key: bool) -> Entry {
+        Entry {
+            id: "a".into(),
+            name: "a".into(),
+            kind: Kind::Api,
+            argv: Vec::new(),
+            version: None,
+            login,
+            found,
+            base_url: String::new(),
+            model: String::new(),
+            key,
+            allow_insecure_http: false,
+            request_timeout_s: 60,
+            reasoning_effort: String::new(),
+            openai_responses: false,
+            problem: None,
+            install: "",
+        }
+    }
+
+    #[test]
+    fn desktop_shows_regardless_of_provider_or_control_channel() {
+        assert!(tablet_allows(false, false, false, false));
+        assert!(tablet_allows(false, false, false, true));
+    }
+
+    #[test]
+    fn tablet_needs_a_configured_provider() {
+        assert!(!tablet_allows(false, true, false, false));
+        assert!(tablet_allows(false, true, true, false));
+    }
+
+    #[test]
+    fn tablet_hides_while_the_control_channel_runs() {
+        assert!(!tablet_allows(false, true, true, true));
+    }
+
+    #[test]
+    fn native_android_never_shows_the_assistant() {
+        assert!(!tablet_allows(true, true, true, false));
+        assert!(!tablet_allows(true, true, false, false));
+    }
+
+    #[test]
+    fn a_user_added_provider_or_a_signed_in_agent_counts() {
+        assert!(provider_configured(&[entry(false, "", false)]));
+        assert!(provider_configured(&[entry(true, "login_found", false)]));
+        assert!(provider_configured(&[entry(true, "key", false)]));
+        assert!(provider_configured(&[entry(true, "signed_in", false)]));
+    }
+
+    #[test]
+    fn an_installed_agent_without_a_login_is_not_configured() {
+        assert!(!provider_configured(&[]));
+        assert!(!provider_configured(&[entry(true, "signed_out", false)]));
+        assert!(!provider_configured(&[entry(true, "unknown", false)]));
+    }
+
+    #[test]
+    fn control_channel_running_means_listening_or_started_at_launch() {
+        use crate::control_switch::Status;
+        assert!(control_channel_running(Status::Listening(7000)));
+        assert!(control_channel_running(Status::FromLaunch(7000)));
+        assert!(!control_channel_running(Status::Off));
+    }
 }
 
 /// The Assistant button in the application bar is shown (honours the existing preference).
