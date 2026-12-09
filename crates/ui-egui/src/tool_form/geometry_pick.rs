@@ -25,7 +25,9 @@ pub(super) fn show(ui: &mut egui::Ui, id: &str, pick: &GeometryPick<'_>, out: &m
             out.activate = chip.clicked();
             out.chip_hovered = chip.hovered();
             if pick.clearable {
-                let square = egui::Vec2::splat(t.space_24);
+                // On a tablet the clear target fills the pick row's height instead of the
+                // small square a mouse is aimed with.
+                let square = egui::Vec2::splat(if crate::prefs::TABLET_DEFAULTS { crate::dialogs::TOUCH_CONTROL_HEIGHT } else { t.space_24 });
                 let rect = egui::Rect::from_center_size(egui::pos2(chip_rect.right() - square.x / 2.0, chip_rect.center().y), square);
                 let clear = kit::icon_button_at(ui, rect, "close", "Clear the selection");
                 crate::scenario::publish_handle(&format!("dialog:clear:{}", pick.label), clear.rect.center());

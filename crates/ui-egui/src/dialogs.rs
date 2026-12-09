@@ -1333,7 +1333,10 @@ impl Dialog {
             edit_source_bodies: Vec::new(),
             face_drag: None,
             profile_selection_changed: false,
-            focus: true,
+            // On a tablet the first field is not focused for the user: focusing it would
+            // raise the soft keyboard over the model the user is about to pick from. Tapping
+            // a field focuses it there; desktop keeps handing it the keyboard at once.
+            focus: !crate::prefs::TABLET_DEFAULTS,
             value_focus: None,
             had_keyboard_focus: false,
             restore_value_focus: false,
@@ -6505,6 +6508,63 @@ pub(crate) fn card_width(d: &Dialog) -> f32 {
     }
 }
 
+/// The touch-target floor for a feature dialog's controls on a tablet build: rows, text and
+/// numeric fields, segmented and dropdown controls, checkboxes and the footer actions are at
+/// least this tall, so a finger or pen does not have to land on a desktop-sized 28 pt row.
+pub(crate) const TOUCH_CONTROL_HEIGHT: f32 = 44.0;
+
+/// The close button's size inside a tablet feature dialog's header (its header band is
+/// [`TOUCH_CONTROL_HEIGHT`] plus a small inset, so the button stays inside the band).
+const TOUCH_CLOSE_SIZE: f32 = 40.0;
+
+/// How many control rows of a feature dialog show at once on a tablet before its body
+/// scrolls: the card stays compact and leaves the lower model visible instead of running
+/// the full height of the screen. Short dialogs shrink to their content as before.
+const TABLET_DIALOG_BODY_ROWS: f32 = 8.0;
+
+/// `base` with every dense-form metric a feature dialog's controls take their height from
+/// raised to a touch size. Only the metrics grow: colours, fonts and the card width are the
+/// theme's, so the card keeps the desktop width and the glass frame the theme gives it.
+/// Every raise is a `max`, so a theme that already sizes controls larger keeps its size.
+pub(crate) fn touch_tokens(mut t: Tokens) -> Tokens {
+    t.control_height = t.control_height.max(TOUCH_CONTROL_HEIGHT);
+    t.form_button_height = t.form_button_height.max(TOUCH_CONTROL_HEIGHT);
+    t.form_checkbox_height = t.form_checkbox_height.max(TOUCH_CONTROL_HEIGHT);
+    t.form_footer_height = t.form_footer_height.max(TOUCH_CONTROL_HEIGHT + t.space_16);
+    t.form_header_height = t.form_header_height.max(TOUCH_CONTROL_HEIGHT + t.space_4);
+    t.form_close_size = t.form_close_size.max(TOUCH_CLOSE_SIZE);
+    t.form_gap_y = t.form_gap_y.max(t.space_8);
+    t
+}
+
+#[cfg(test)]
+mod touch_token_tests {
+    use super::*;
+    use solidcraft_theme::Tokens;
+
+    #[test]
+    fn touch_tokens_raise_every_form_control_metric_to_a_touch_target() {
+        let base = Tokens::light();
+        let touch = touch_tokens(base);
+        assert!(touch.control_height >= TOUCH_CONTROL_HEIGHT, "rows and fields: {}", touch.control_height);
+        assert!(touch.form_button_height >= TOUCH_CONTROL_HEIGHT, "footer actions: {}", touch.form_button_height);
+        assert!(touch.form_checkbox_height >= TOUCH_CONTROL_HEIGHT, "checkbox rows: {}", touch.form_checkbox_height);
+        assert!(touch.form_footer_height >= touch.form_button_height, "footer holds its actions: {}", touch.form_footer_height);
+        assert!(touch.form_header_height >= touch.form_close_size, "header holds its close button");
+        assert_eq!(touch.form_primary, base.form_primary, "only the metrics change, not the palette");
+        assert_eq!(touch.form_card_width, base.form_card_width, "the card keeps its compact width");
+    }
+
+    #[test]
+    fn touch_tokens_never_shrink_a_larger_theme() {
+        let mut base = Tokens::light();
+        base.control_height = 52.0;
+        base.form_button_height = 52.0;
+        assert_eq!(touch_tokens(base).control_height, 52.0);
+        assert_eq!(touch_tokens(base).form_button_height, 52.0);
+    }
+}
+
 /// A dialog's primary and closing actions. Measure only closes; a deletion's primary action
 /// says what it does.
 pub(crate) fn action_labels(kind: &Kind) -> (&'static str, &'static str) {
@@ -6610,6 +6670,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             d.refused = d.error.is_some().then_some(now);
         }
     }
+    // On a tablet build the whole card (header, rows, fields and footer actions) is drawn
+    // with touch-sized form metrics for as long as this dialog draws; the guard drops when
+    // `show` returns, so the rest of the window keeps the theme's own sizes. The width is
+    // unchanged: the card docks at the right edge and stays compact over the model.
+    let _tablet_tokens = crate::prefs::TABLET_DEFAULTS.then(|| solidcraft_theme::scoped_panel_tokens(touch_tokens(Tokens::get())));
     let t = Tokens::get();
     let vp = crate::agent_chat::tool_space(app, crate::shell::content_rect(app, app.viewport.rect.unwrap_or_else(|| ctx.content_rect())));
     let placement = crate::shell::editor_space(app, vp);
@@ -6713,6 +6778,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     } else {
         panel.width((card_width(&d) + label_grow).min(max_width)).grow_label(grow_key)
     };
+    // On a tablet a long form (Hole, Pattern) scrolls inside a capped card instead of
+    // running to the bottom of the screen over the model; the footer stays pinned under
+    // the visible rows. Managers, the resizable Configurations card and the full-height
+    // Weld card keep their own sizing.
+    let panel = if crate::prefs::TABLET_DEFAULTS && !manager && !weld && sized.is_none() { panel.body_rows(TABLET_DIALOG_BODY_ROWS) } else { panel };
     let reset_scroll = d.reset_scroll;
     let panel = panel.reset_scroll(
         reset_scroll && matches!(d.kind, Kind::Appearance(_) | Kind::Motion(crate::dialogs_motion::Mo::Configurations { .. }) | Kind::ShaftSpline(_)),
@@ -6762,8 +6832,21 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             let mut body = |ui: &mut egui::Ui, d: &mut Dialog| {
                 d.sync_fillet_chain(&app.session);
                 d.sync_input_chains(&app.session);
+                // The value field focused at the end of the last frame: on a tablet, a field
+                // that has just gained the keyboard (raising the soft keyboard over the
+                // panel's lower rows) is scrolled to the middle of the card, once, so it
+                // stays clear of the keyboard and the footer while it is typed in.
+                let before_focus = d.value_focus;
                 let (accepted, fields) = crate::ui_kit::value_fields(ctx, || dense::rows(app, ctx, d, ui));
                 enter |= accepted;
+                if crate::prefs::TABLET_DEFAULTS
+                    && let Some(id) = ctx.memory(|m| m.focused())
+                    && Some(id) != before_focus
+                    && fields.iter().any(|(field, _)| *field == id)
+                    && let Some(rect) = ctx.viewport(|v| v.this_pass.widgets.get(id).map(|w| w.rect))
+                {
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                }
                 value_fields = fields;
                 d.sync_fillet_chain(&app.session);
                 d.sync_input_chains(&app.session);

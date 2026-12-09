@@ -69,7 +69,13 @@ pub(super) fn chart(ui: &mut egui::Ui, xs: &[f64], ys: &[f64], unit: &str, total
 
 pub(super) fn transport(ui: &mut egui::Ui, what: Transport, tip: &str) -> egui::Response {
     let t = Tokens::get();
-    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::click());
+    // Touch-sized transport targets on a tablet; the desktop strip keeps its compact size.
+    let size = if crate::prefs::TABLET_DEFAULTS {
+        vec2(crate::dialogs::TOUCH_CONTROL_HEIGHT, crate::dialogs::TOUCH_CONTROL_HEIGHT)
+    } else {
+        vec2(26.0, 22.0)
+    };
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let fill = if resp.hovered() { t.hover } else { t.field };
     ui.painter().rect(r, t.radius_sm.saturating_sub(1), fill, t.control_border_stroke(t.border), egui::StrokeKind::Inside);
     let c = r.center();
