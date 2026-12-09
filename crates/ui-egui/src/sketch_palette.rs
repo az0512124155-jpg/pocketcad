@@ -3,8 +3,8 @@
 //! buttons, or for Canvas and Decal whether the placed image follows a frame in the sketch. Options: the line type of the selected curves (normal, construction, centerline),
 //! Look At, and the display toggles kept with the sketch (grid, snap, slice, profiles, points,
 //! dimensions, constraints, projected geometry, construction geometry, 3D sketch); the sketch's
-//! degrees of freedom. Finish Sketch sits at the bottom unless a pen has been detected; then
-//! Done leaves the running tool, and Finish Sketch stays on the ribbon. Toggles run `sketch.options`, line types
+//! degrees of freedom. On tablets, Finish Sketch stays above the scrolling options. On desktop
+//! the footer has Finish Sketch, or Done for the running tool when a pen has been detected. Toggles run `sketch.options`, line types
 //! `sketch.construction` / `sketch.centerline`.
 //!
 //! The line type is also a drawing mode: with nothing selected, Construction (or X) makes what
@@ -25,6 +25,7 @@ use crate::SolveApp;
 use solidcraft_theme::Tokens;
 
 pub(crate) const INSTANCE_ID: &str = "sketch-options";
+pub(crate) const TABLET_TARGET: f32 = 44.0;
 
 /// Which last editing view, if any, an existing sketch reuses when reopened (#18998).
 /// Chosen from the Sketch Palette; remembered cameras stay scoped to the open design.
@@ -515,6 +516,83 @@ pub(crate) fn shared_presentation(app: &SolveApp) -> Option<crate::panel_runtime
     })
 }
 
+/// The primary action is laid out before any tool-dependent content or scrolling.
+fn tablet_sketch_actions(ui: &mut egui::Ui, tool_out: bool) -> (bool, bool, bool) {
+    use crate::ui_kit::{Button, button_at};
+    let t = Tokens::get();
+    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TABLET_TARGET * 2.0 + t.space_4), egui::Sense::hover());
+    let finish_rect = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), TABLET_TARGET));
+    let finish = button_at(ui, "finish_sketch", finish_rect, tr!("ui.finish_sketch"), Button::Primary);
+    let width = (area.width() - t.space_4) / 2.0;
+    let y = area.bottom() - TABLET_TARGET;
+    let cancel_rect = egui::Rect::from_min_size(egui::pos2(area.left(), y), egui::vec2(width, TABLET_TARGET));
+    let cancel = button_at(ui, "cancel_sketch", cancel_rect, tr!("cmd.sketch_cancel"), Button::Normal);
+    let done_rect = cancel_rect.translate(egui::vec2(width + t.space_4, 0.0));
+    let done = button_at(ui, "finish_sketch_tool", done_rect, tr!("ui.dialog_done"), Button::Enabled(tool_out));
+    for (name, response) in [("sketch_palette:finish", &finish), ("sketch_palette:cancel", &cancel), ("sketch_palette:done", &done)] {
+        crate::panel_runtime::register_content_focus(ui.ctx(), response);
+        crate::scenario::publish_rect(name, response.rect);
+        crate::scenario::publish_handle(name, response.rect.center());
+    }
+    (finish.clicked(), cancel.clicked(), done.clicked())
+}
+
+fn tablet_tool_button(ui: &mut egui::Ui, choice: &crate::ui_kit::ToolChoice<'_>, selected: bool) -> egui::Response {
+    let t = Tokens::get();
+    let response = ui.add_enabled(choice.enabled, egui::Button::new("").min_size(egui::Vec2::splat(TABLET_TARGET)).corner_radius(t.control_radius));
+    if selected {
+        ui.painter().add(crate::ui_kit::persistent_button_shape(ui, &response, response.rect));
+    }
+    let ink = if !choice.enabled {
+        t.text_dim
+    } else if selected {
+        t.accent
+    } else {
+        t.text
+    };
+    let icon = egui::Rect::from_center_size(response.rect.center(), egui::Vec2::splat(t.space_24));
+    crate::icons::paint_ink(ui.painter(), icon, choice.icon, ink);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, choice.enabled, selected, choice.label));
+    response.backing_on_hover_text(choice.label)
+}
+
+fn draw_tool_choices<'a>(ui: &mut egui::Ui, label: Option<&str>, current: &str, choices: &[crate::ui_kit::ToolChoice<'a>]) -> Option<&'a str> {
+    if !crate::prefs::TABLET_DEFAULTS {
+        return crate::ui_kit::tool_choices(ui, label.unwrap_or_default(), current, choices);
+    }
+    if let Some(label) = label {
+        ui.label(label);
+    }
+    ui.horizontal_wrapped(|ui| {
+        let mut start = None;
+        let t = Tokens::get();
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_4);
+        for choice in choices {
+            let response = tablet_tool_button(ui, choice, choice.key == current);
+            let group = if label.is_some() { "feature" } else { "tool" };
+            crate::scenario::publish_target(&format!("sketch_palette:{group}:{}", choice.key), response.rect);
+            if response.clicked() {
+                start = Some(choice.key);
+            }
+        }
+        start
+    })
+    .inner
+}
+
+fn tool_choices(app: &SolveApp, commands: &[&str]) -> Vec<crate::ui_kit::ToolChoice<'static>> {
+    commands
+        .iter()
+        .filter_map(|id| solidcraft_engine::find_command(id))
+        .map(|spec| crate::ui_kit::ToolChoice {
+            key: spec.id,
+            icon: spec.icon,
+            label: app.tr_command(spec.id, spec.label),
+            enabled: spec.info(&app.session).enabled,
+        })
+        .collect()
+}
+
 pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let _language = solidcraft_ui_text::scope(&app.preferences.language);
@@ -524,12 +602,38 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
         return;
     }
+    let tablet = crate::prefs::TABLET_DEFAULTS;
+    let actions_top = ui.cursor().top();
+    if tablet {
+        let (finish, cancel, done) = tablet_sketch_actions(ui, app.tool.is_some());
+        if finish {
+            app.finish_sketch();
+            return;
+        }
+        if cancel {
+            app.cancel_sketch();
+            return;
+        }
+        if done {
+            if crate::brush_3d::active(app) {
+                crate::tools::finish(app);
+            } else {
+                crate::toolbar::finish_tool(app);
+            }
+            return;
+        }
+    }
+    let action_height = ui.cursor().top() - actions_top;
     if crate::brush_3d::active(app) {
         let width_range = crate::brush_3d::width_range(app);
         let done = crate::ui_kit::scope(ui, |ui| {
             let top = ui.cursor().top();
             crate::brush_3d::width_slider(ui, &mut app.ink_diameter, width_range);
             crate::brush_3d::palette(app, ui);
+            if tablet {
+                crate::panel_runtime::report_content_extent(ui, actions_top, ui.cursor().top() - actions_top, false);
+                return false;
+            }
             let done = crate::ui_kit::button(ui, tr!("sketch.brush_3d.done"), crate::ui_kit::Button::Primary);
             crate::panel_runtime::register_content_focus(ui.ctx(), &done);
             crate::panel_runtime::report_content_extent(ui, top, done.rect.bottom() - top, false);
@@ -641,6 +745,17 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some(kind) => std::array::from_fn(|i| i == usize::from(kind)),
         None => selected_types,
     };
+    let draw_view_actions = |ui: &mut egui::Ui| {
+        crate::ui_kit::button_pair(
+            ui,
+            "sketch_palette",
+            [false, opts.slice],
+            [
+                crate::ui_kit::PairButton { key: "look_at", label: tr!("ui.look_at"), icon: Some("lookat") },
+                crate::ui_kit::PairButton { key: "slice", label: "Slice", icon: None },
+            ],
+        )
+    };
     let draw_body = |ui: &mut egui::Ui| {
         let t = Tokens::get();
         if let Some((name, _)) = &open_group {
@@ -652,6 +767,13 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             crate::scenario::publish_handle("sketch_palette:close_group", button.rect.center());
             close_group = button.clicked();
             ui.separator();
+        }
+        if tablet {
+            let commands = ["sketch.line", "sketch.rectangle.two_point", "sketch.circle.center", "sketch.dimension"];
+            let current = app.tool.as_ref().map_or("", |tool| tool.cmd);
+            let common = tool_choices(app, &commands);
+            start = draw_tool_choices(ui, None, current, &common);
+            ui.add_space(t.space_6);
         }
         let report_style = if is_fully_constrained {
             crate::ui_kit::Text::SuccessReport("sketch_constraints")
@@ -681,18 +803,8 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
 
         if let Some((family, current)) = feature {
             let section = crate::ui_kit::section(ui, "feature", "Feature Options", true, |ui| {
-                let choices: Vec<_> = family
-                    .commands
-                    .iter()
-                    .filter_map(|id| solidcraft_engine::find_command(id))
-                    .map(|spec| crate::ui_kit::ToolChoice {
-                        key: spec.id,
-                        icon: spec.icon,
-                        label: app.tr_command(spec.id, spec.label),
-                        enabled: spec.info(&app.session).enabled,
-                    })
-                    .collect();
-                let section = ui.vertical(|ui| crate::ui_kit::tool_choices(ui, app.tr_label(family.label), current, &choices));
+                let choices = tool_choices(app, family.commands);
+                let section = ui.vertical(|ui| draw_tool_choices(ui, Some(app.tr_label(family.label)), current, &choices));
                 crate::scenario::publish_rect("sketch_palette:feature_options", section.response.rect);
                 if current == "sketch.arc.three_point" {
                     arc_snap_clicked = crate::ui_kit::checkbox_row(ui, "arc_tangent_snap", tr!("ui.palette_arc_tangent_snap"), arc_snap);
@@ -717,7 +829,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
                 }
                 section.inner
             });
-            start = section.flatten();
+            start = section.flatten().or(start);
             section_alias("sketch_palette:feature_fold", "Feature Options");
             // The tool icons' last row otherwise all but touches the Line Type row.
             ui.add_space(t.space_6);
@@ -756,19 +868,31 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             section_alias("sketch_palette:feature_fold", "Feature Options");
             ui.add_space(t.space_6);
         }
-        crate::ui_kit::row(ui, "Line Type", |ui| {
-            // Normal, Construction, Centerline and the Infinite line, as icons. With a
-            // selection a click converts it; without, it picks the mode new curves use.
-            let segments = LINE_TYPES.map(|(key, icon, name)| {
-                let name = app.tr_label(name);
-                let tip = if has_curves { tr!("sketch.make_selection", linetype = name) } else { tr!("sketch.draw_curves", linetype = name) };
-                crate::ui_kit::IconSegment { key, icon, tip }
-            });
-            let mut selected = row_types.iter().position(|on| *on).unwrap_or(usize::MAX);
-            if crate::ui_kit::segmented_icons(ui, &mut selected, &segments, &row_types) {
-                linetype = u8::try_from(selected).ok();
-            }
+        // With a selection a tap converts it; otherwise it sets the mode for new curves.
+        let segments = LINE_TYPES.map(|(key, icon, name)| {
+            let name = app.tr_label(name);
+            let tip = if has_curves { tr!("sketch.make_selection", linetype = name) } else { tr!("sketch.draw_curves", linetype = name) };
+            crate::ui_kit::IconSegment { key, icon, tip }
         });
+        if tablet {
+            ui.label(app.tr_label("Line Type"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_4);
+                for (index, (segment, selected)) in segments.iter().zip(row_types).enumerate() {
+                    let choice = crate::ui_kit::ToolChoice { key: segment.key, icon: segment.icon, label: segment.tip.as_ref(), enabled: true };
+                    if tablet_tool_button(ui, &choice, selected).clicked() {
+                        linetype = u8::try_from(index).ok();
+                    }
+                }
+            });
+        } else {
+            crate::ui_kit::row(ui, "Line Type", |ui| {
+                let mut selected = row_types.iter().position(|on| *on).unwrap_or(usize::MAX);
+                if crate::ui_kit::segmented_icons(ui, &mut selected, &segments, &row_types) {
+                    linetype = u8::try_from(selected).ok();
+                }
+            });
+        }
         // In words: the selection's line types (several for a mixed selection), the mode new
         // curves are drawn in, or what the construction line tool will draw.
         let names: Vec<&str> = LINE_TYPES.iter().zip(row_types).filter(|(_, on)| *on).map(|((_, _, name), _)| app.tr_label(name)).collect();
@@ -828,6 +952,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             });
         });
         section_alias("sketch_palette:options_fold", more);
+        if tablet { draw_view_actions(ui) } else { (false, false) }
     };
     let mut draw_footer = |ui: &mut egui::Ui| {
         // A detected pen gets a way out of the tool without a keyboard. Mouse-only sessions
@@ -854,21 +979,15 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
         }
         cancel = cancel_button.clicked();
-        let (at, slice) = crate::ui_kit::button_pair(
-            ui,
-            "sketch_palette",
-            [false, opts.slice],
-            [
-                crate::ui_kit::PairButton { key: "look_at", label: tr!("ui.look_at"), icon: Some("lookat") },
-                crate::ui_kit::PairButton { key: "slice", label: "Slice", icon: None },
-            ],
-        );
+        let (at, slice) = draw_view_actions(ui);
         look = at;
         slice_changed = slice;
     };
     let at_top = crate::ui_kit::DialogButtons::current(&ctx) == crate::ui_kit::DialogButtons::Top;
     crate::ui_kit::scope(ui, |ui| {
-        let footer_height = if at_top {
+        let footer_height = if tablet {
+            action_height
+        } else if at_top {
             draw_footer(ui);
             0.0
         } else {
@@ -882,8 +1001,12 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             .min_scrolled_height(0.0)
             .auto_shrink([false, true])
             .show(ui, |ui| egui::Frame::NONE.inner_margin(body_inset).show(ui, draw_body));
+        if tablet {
+            (look, slice_changed) = options.inner.inner;
+        }
         crate::scenario::publish_rect("sketch_palette:options", options.inner_rect);
-        crate::panel_runtime::report_content_extent(ui, top, options.content_size.y + footer_height, false);
+        let content_top = if tablet { actions_top } else { top };
+        crate::panel_runtime::report_content_extent(ui, content_top, options.content_size.y + footer_height, false);
     });
     if set.is_none() && slice_changed {
         set = Some(("slice".into(), !opts.slice));
@@ -1193,6 +1316,23 @@ mod tests {
         h.call("ui.click", json!({"x":at.x,"y":at.y}));
         h.settle();
         assert_eq!(h.app.session.active_sketch, sketch);
+    }
+
+    #[test]
+    fn tablet_finish_sketch_stays_put_as_tool_options_grow() {
+        let ctx = egui::Context::default();
+        let frame = |tool_out, body_height| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(270.0);
+                tablet_sketch_actions(ui, tool_out);
+                ui.add_space(body_height);
+            });
+            crate::scenario::rect_of("sketch_palette:finish").expect("Finish Sketch in the tablet action row")
+        };
+        let idle = frame(false, 100.0);
+        assert!(idle.width() >= TABLET_TARGET && idle.height() >= TABLET_TARGET);
+        assert_eq!(frame(true, 320.0), idle);
+        assert_eq!(frame(false, 160.0), idle);
     }
 
     #[test]

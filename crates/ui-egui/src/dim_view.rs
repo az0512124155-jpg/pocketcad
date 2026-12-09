@@ -1090,9 +1090,25 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(a + ab * t)
 }
 
+fn text_target(text: Rect) -> Rect {
+    let minimum = egui::Vec2::splat(crate::sketch_palette::TABLET_TARGET);
+    Rect::from_center_size(text.center(), text.expand(2.0).size().max(minimum))
+}
+
+fn text_under(dims: &[Drawn], pos: Pos2) -> Option<&Drawn> {
+    let visible = dims.iter().find(|d| d.text.expand(2.0).contains(pos));
+    if visible.is_some() || !crate::prefs::TABLET_DEFAULTS || crate::sketch_tools::over_visible_glyph(pos) {
+        return visible;
+    }
+    // In dense sketches two padded targets can meet. Prefer the closest label.
+    dims.iter()
+        .filter(|d| text_target(d.text).contains(pos))
+        .min_by(|a, b| a.text.center().distance_sq(pos).total_cmp(&b.text.center().distance_sq(pos)))
+}
+
 /// The dimension whose value text is under a screen position (its id).
 pub fn hit_text(pos: Pos2) -> Option<String> {
-    DRAWN.with(|d| d.borrow().iter().find(|x| x.text.expand(2.0).contains(pos)).map(|x| x.id.clone()))
+    DRAWN.with(|d| text_under(&d.borrow(), pos).map(|x| x.id.clone()))
 }
 
 /// The dimension under a screen position (its id).
@@ -1100,10 +1116,7 @@ pub fn hit(pos: Pos2) -> Option<String> {
     DRAWN.with(|d| {
         let d = d.borrow();
         // Text boxes first (they sit on top of the lines), then the lines.
-        d.iter()
-            .find(|x| x.text.expand(2.0).contains(pos))
-            .or_else(|| d.iter().find(|x| x.segs.iter().any(|s| seg_dist(pos, s[0], s[1]) <= HIT_PX)))
-            .map(|x| x.id.clone())
+        text_under(&d, pos).or_else(|| d.iter().find(|x| x.segs.iter().any(|s| seg_dist(pos, s[0], s[1]) <= HIT_PX))).map(|x| x.id.clone())
     })
 }
 
@@ -1725,7 +1738,9 @@ pub fn show(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &P
     let is_sel = |id: &str| app.session.selection.iter().any(|s| matches!(s, Sel::SketchConstraint { id: x } if x == id));
     let hover =
         ui.input(|i| i.pointer.hover_pos()).filter(|_| !crate::viewport::sketch_dragging(app) && ui.rect_contains_pointer(proj.rect)).and_then(hit);
-    let font = FontId::monospace(tk.font_body * crate::prefs::dimension_text_scale(&app.preferences));
+    let tablet = crate::prefs::TABLET_DEFAULTS;
+    let base_font = if tablet { tk.font_body + tk.space_4 } else { tk.font_body };
+    let font = FontId::monospace(base_font * crate::prefs::dimension_text_scale(&app.preferences));
     let centres = chain_centres(sk);
     let draft_sketch = draft.as_ref().and_then(|(_, d)| d.preview.sketch(d.sketch));
     let draft_centres = draft_sketch.map(|solved| chain_centres(&solved.sketch));
@@ -1765,15 +1780,20 @@ pub fn show(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &P
             if is_draft { draft.as_ref().map(|(_, d)| d.preview_doc.as_ref()).unwrap_or(app.session.doc.as_ref()) } else { app.session.doc.as_ref() };
         let expr = c.param.as_ref().and_then(|p| display_doc.param(p)).map(|p| p.expr.as_str());
         let failing = source.report.failing.contains(&c.id);
+        let base_ink = if tablet && app.preferences.dimension_colour.is_none() {
+            if c.driven { tk.text_dim } else { tk.text }
+        } else {
+            crate::prefs::dimension_colour(&app.preferences, c.driven)
+        };
         let col = if failing {
             crate::viewport::Conflict::glyph_colour(app, &tk)
         } else if is_sel(&c.id) || hover.as_deref() == Some(c.id.as_str()) {
             tk.accent
         } else if !is_draft && held.contains(c.id.as_str()) {
             // A group holds it: kept, not solved, until the group is ungrouped.
-            crate::prefs::dimension_colour(&app.preferences, c.driven).gamma_multiply(crate::sketch_group_canvas::HELD_FADE)
+            base_ink.gamma_multiply(crate::sketch_group_canvas::HELD_FADE)
         } else {
-            crate::prefs::dimension_colour(&app.preferences, c.driven)
+            base_ink
         };
         let galley = painter.layout_no_wrap(
             canvas_label(
@@ -1784,7 +1804,8 @@ pub fn show(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &P
             font.clone(),
             col,
         );
-        let size = galley.size() + vec2(6.0, 2.0);
+        let padding = if tablet { vec2(tk.space_4, tk.space_3) } else { vec2(3.0, 1.0) };
+        let size = galley.size() + padding * 2.0;
         let half = Vec2::new(f64::from(size.x) * 0.5 * px, f64::from(size.y) * 0.5 * px);
         // Unplaced linear dimensions sit outside the shape they measure.
         let away = first_point(sk, &c.kind).and_then(|p| centres.get(p).copied()).unwrap_or(anchor);
@@ -1808,7 +1829,7 @@ pub fn show(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &P
             lay = dim_layout_reaching(&frame, text, px, half, reach);
         }
         let stroke = Stroke::new(1.0, col);
-        let rim = app.preferences.dimension_rim.then_some(tk.sketch_halo);
+        let rim = (!tablet && app.preferences.dimension_rim).then_some(tk.sketch_halo);
         let mut segs = Vec::new();
         for line in &lay.lines {
             let pts: Vec<Pos2> = line.iter().filter_map(|q| to(*q)).collect();
@@ -1837,8 +1858,9 @@ pub fn show(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &P
             DRAFT_TEXT.with(|d| d.set(Some(r)));
         }
         placed.push(r);
-        painter.rect_filled(r, tk.radius_sm / 2, tk.viewport_top.gamma_multiply(0.85));
-        painter.galley(r.min + vec2(3.0, 1.0), galley, col);
+        let fill = if tablet { tk.viewport_top } else { tk.viewport_top.gamma_multiply(0.85) };
+        painter.rect_filled(r, tk.radius_sm / 2, fill);
+        painter.galley(r.min + padding, galley, col);
         if matches!(frame, DimFrame::ArcLength { .. }) {
             // The arc-length mark over the value.
             let c0 = pos2_mid_top(r);
@@ -2724,6 +2746,15 @@ pub fn drawn() -> Vec<(String, Pos2)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tablet_dimension_text_target_has_room_for_a_finger() {
+        let center = Pos2::new(80.0, 90.0);
+        let short = Rect::from_center_size(center, vec2(24.0, 16.0));
+        assert_eq!(text_target(short), Rect::from_center_size(center, vec2(44.0, 44.0)));
+        let wide = Rect::from_center_size(center, vec2(70.0, 16.0));
+        assert_eq!(text_target(wide), Rect::from_center_size(center, vec2(74.0, 44.0)));
+    }
 
     #[test]
     fn variable_creation_only_uses_free_parameter_names() {
