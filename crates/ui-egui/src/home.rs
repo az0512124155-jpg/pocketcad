@@ -1026,8 +1026,19 @@ fn start_body(app: &SolveApp, touch: bool) -> start_page::Start<'_, FileAction> 
         hint,
         primary,
         chosen,
-    })
-    .collect();
+    });
+    // The Assistant is the one place to start an agent, so it is a tile of its own when AI is on.
+    let mut tiles: Vec<start_page::Tile<'_, FileAction>> = tiles.collect();
+    if app.preferences.ai_features {
+        tiles.push(start_page::Tile {
+            id: "home:assistant_tile".into(),
+            icon: start_page::Icon::Kit("assistant"),
+            title: tr!(app, "prefs.assistant").into(),
+            hint: tr!(app, "ai.prefs.intro").into(),
+            primary: true,
+            chosen: FileAction::Assistant,
+        });
+    }
     let recent = app.home.recent.iter().enumerate().map(|(index, path)| recent_entry(app, index, path)).collect();
     let samples = solidcraft_engine::sample::samples()
         .iter()

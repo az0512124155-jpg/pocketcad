@@ -318,6 +318,8 @@ pub mod application {
     /// Every adjacent pair, including chrome and tabs, uses this one spacing rule.
     pub const GAP: f32 = 4.0;
     pub const ICON_WIDTH: f32 = if crate::ribbon::TOUCH { crate::ribbon::TOUCH_TARGET } else { 26.0 };
+    /// The app mark is drawn 20 pt tall at its own width (366 × 392 source box), centred in its slot.
+    pub const MARK_WIDTH: f32 = 20.0 * 366.0 / 392.0;
     pub const PILL_HEIGHT: f32 = 20.0;
     pub const SEPARATOR_WIDTH: f32 = 1.0;
     pub const EDIT_SEPARATOR_WIDTH: f32 = SPACE_WIDTH;
@@ -461,7 +463,10 @@ pub mod application {
             slots.push(Item::new("version", Zone::End, &[clean(w) + VERSION_PADDING * 2.0], 10));
         }
 
-        let mut items = vec![Item::new("logo", Zone::Start, &[ICON_WIDTH + if name > 0.0 { GAP + name } else { 0.0 }, ICON_WIDTH], 0).locked()];
+        let mut items = vec![
+            Item::new("logo", Zone::Start, &[ICON_WIDTH / 2.0 + MARK_WIDTH / 2.0 + if name > 0.0 { GAP + name } else { 0.0 }, ICON_WIDTH], 0)
+                .locked(),
+        ];
         if let Some((saved, actions, quick, pills)) = saved {
             let defaults = Layout::default_for(quick.iter().copied());
             let mut saved = saved.clone();
@@ -599,7 +604,7 @@ pub mod application {
             name_visible: policy.name && logo.is_some_and(|p| p.step == 0),
             visible: spec.items.iter().zip(&p.placements).filter(|(_, p)| p.is_some()).map(|(i, _)| i.id.clone()).collect(),
             mark: logo.map_or(0.0, |p| p.x + ICON_WIDTH / 2.0),
-            name: logo.map_or(0.0, |p| p.x + ICON_WIDTH + GAP),
+            name: logo.map_or(0.0, |p| p.x + ICON_WIDTH / 2.0 + MARK_WIDTH / 2.0 + GAP),
             leading: span("leading"),
             home: span("home").unwrap_or_default(),
             file: span("file").unwrap_or_default(),
