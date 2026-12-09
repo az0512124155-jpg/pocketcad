@@ -13,6 +13,11 @@ use solidcraft_control::auth::Listen;
 
 use crate::SolveApp;
 
+/// This build can open the channel: the desktop app. The Android app has no network permission
+/// and starts no listener; the browser build cannot listen at all. There the AI page says so and
+/// shows no switch (PocketCAD task F in AGENTS.md).
+pub const IN_THIS_BUILD: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
+
 /// How long a changed setting stays put before the channel follows it, so typing or dragging a
 /// port does not open a listener on every number on the way.
 pub const SETTLE_S: f64 = 0.6;

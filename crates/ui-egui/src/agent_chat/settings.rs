@@ -556,8 +556,17 @@ fn test_line(ui: &mut egui::Ui, test: &Option<&Test>) {
 /// The Assistant page of Settings. Copy stays close to its control; full security details
 /// remain accessible on hover, and high-risk permissions always retain a visible warning.
 pub fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
+    page_for_build(app, ui, crate::control_switch::IN_THIS_BUILD);
+}
+
+/// `can_open_control`: [`crate::control_switch::IN_THIS_BUILD`]; where the channel cannot open, its
+/// status leads the page, above the chat's desktop-only sections.
+fn page_for_build(app: &mut SolveApp, ui: &mut egui::Ui, can_open_control: bool) {
     ui_kit::settings_page(ui, |ui| {
         ui_kit::settings_heading(ui, tr!("prefs.assistant"), tr!("ai.prefs.intro"));
+        if !can_open_control {
+            mcp_section(app, ui, false);
+        }
         ui_kit::settings_section(ui, "assistant_availability", tr!("ai.prefs.availability"), |ui| {
             let locked = app.policy.locks("ai_features");
             ui.horizontal(|ui| {
@@ -594,8 +603,9 @@ pub fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
             connecting_section(app, ui);
         });
         ui.add_enabled_ui(app.preferences.ai_features, |ui| pointer_section(app, ui));
-        // Agents through MCP don't use the chat, so this stays on with AI features off.
-        mcp_section(app, ui);
+        if can_open_control {
+            mcp_section(app, ui, true);
+        }
     });
 }
 
@@ -888,14 +898,18 @@ fn pointer_section(app: &mut SolveApp, ui: &mut egui::Ui) {
 }
 
 /// The AI page's section for agents outside the app, which reach it through the MCP server
-/// whether or not the chat is on: shown below the chat's settings, with the chat off too.
-fn mcp_section(app: &mut SolveApp, ui: &mut egui::Ui) {
-    if cfg!(target_arch = "wasm32") {
-        return;
-    }
+/// independently of the chat.
+/// `can_open`: this build can open the channel ([`crate::control_switch::IN_THIS_BUILD`]);
+/// where it cannot, the section says so and offers no switch, port or option that would do nothing.
+fn mcp_section(app: &mut SolveApp, ui: &mut egui::Ui, can_open: bool) {
     ui_kit::settings_section(ui, "mcp_agents", tr!("ui.mcp_agents"), |ui| {
-        // Dims with AI features off, as it did under Connecting.
-        ui.add_enabled_ui(app.preferences.ai_features, |ui| control_channel(app, ui));
+        if !can_open {
+            let badge = ui_kit::settings_state_badge(ui, tr!("ai.prefs.control_unavailable"), ui_kit::SettingsBadgeTone::Neutral);
+            solidcraft_ui_registry::publish_target("prefs:agent_control_unavailable", badge.rect);
+            ui_kit::text(ui, tr!("ai.prefs.control_unavailable_note"), ui_kit::Text::Hint("control_channel"));
+            return;
+        }
+        control_channel(app, ui);
         ui.horizontal(|ui| {
             let response =
                 ui_kit::checkbox(ui, tr!("ui.mcp_compact"), &mut app.preferences.mcp_compact).backing_on_hover_text(tr!("ui.mcp_compact_note"));
@@ -912,8 +926,14 @@ fn control_channel(app: &mut SolveApp, ui: &mut egui::Ui) {
     let status = app.control_switch.status();
     ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
         let locked = app.policy.locks("agent_control");
-        let response = crate::policy::row(ui, locked, |ui| ui_kit::checkbox(ui, tr!("ai.prefs.allow_control"), &mut app.preferences.agent_control))
-            .backing_on_hover_text(tr!("ai.prefs.allow_control_note"));
+        // An independent listener can still be on after the user turns the chat off.
+        let can_toggle = app.preferences.ai_features || app.preferences.agent_control;
+        let response = ui
+            .add_enabled_ui(can_toggle, |ui| {
+                crate::policy::row(ui, locked, |ui| ui_kit::checkbox(ui, tr!("ai.prefs.allow_control"), &mut app.preferences.agent_control))
+                    .backing_on_hover_text(tr!("ai.prefs.allow_control_note"))
+            })
+            .inner;
         crate::scenario::publish_handle("prefs:agent_control", response.rect.center());
         ui_kit::help_icon(ui, tr!("ai.prefs.allow_control_note"));
         let port = |port: u16| port.to_string();
@@ -930,7 +950,7 @@ fn control_channel(app: &mut SolveApp, ui: &mut egui::Ui) {
     let label = tr!("ai.prefs.control_port");
     ui_kit::settings_form(ui, ui_kit::ContentWidth::label(ui, label), |ui| {
         ui_kit::row(ui, label, |ui| {
-            ui.add_enabled_ui(app.preferences.agent_control, |ui| {
+            ui.add_enabled_ui(app.preferences.ai_features && app.preferences.agent_control, |ui| {
                 let t = solidcraft_theme::Tokens::get();
                 ui_kit::settings_control_width(ui, t.space_24 * 3.0 + t.space_8, |ui| {
                     let response = ui_kit::number_field(ui, &mut app.preferences.agent_control_port, MIN_PORT..=u16::MAX, 1.0, "")
@@ -3245,6 +3265,64 @@ mod card_tests {
         h.step(&json!({"click":{"handle":"prefs:ai_service_tier:openai-custom:ultrafast"}})).unwrap();
         h.frames(2);
         assert_eq!(h.app.preferences.agent_service_tiers.get("openai-custom").copied(), Some(agents::ServiceTier::Ultrafast));
+    }
+
+    /// Where the channel cannot open (tablet builds) the AI page leads with its status and shows no
+    /// switch, port or option that would do nothing; the desktop build shows them as before.
+    #[test]
+    fn agents_through_mcp_shows_no_switch_where_the_channel_cannot_open() {
+        let mut app = crate::SolveApp::new(Default::default(), Default::default());
+        app.preferences.ai_features = false;
+        app.preferences.ai_toolbar_button = true;
+        for tablet in [true, false] {
+            solidcraft_ui_registry::clear_handles();
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| super::page_for_build(&mut app, ui, !tablet));
+            out.textures_delta.clear();
+            let has = |handle| solidcraft_ui_registry::handle_at(handle).is_some();
+            assert_eq!(has("prefs:agent_control"), !tablet);
+            assert_eq!(has("prefs:agent_control_port"), !tablet);
+            assert_eq!(has("prefs:mcp_compact"), !tablet);
+            assert_eq!(has("prefs:agent_control_unavailable"), tablet);
+            if tablet {
+                let status = solidcraft_ui_registry::handle_at("prefs:agent_control_unavailable").unwrap();
+                let chat = solidcraft_ui_registry::rect_of("prefs:section:assistant_availability").unwrap();
+                assert!(status.y < chat.top());
+            }
+        }
+    }
+
+    #[test]
+    fn agents_through_mcp_can_stop_with_chat_disabled() {
+        use crate::control_switch::{self, SETTLE_S, Started, Status};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.preferences.ai_features = false;
+        h.app.preferences.agent_control = true;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_by_listener = Arc::clone(&stopped);
+        control_switch::launch(
+            &mut h.app,
+            Box::new(move |_| {
+                let (_sender, requests) = std::sync::mpsc::channel();
+                let stopped_by_listener = Arc::clone(&stopped_by_listener);
+                Ok(Started { port: 27878, requests, stop: Box::new(move || stopped_by_listener.store(true, Ordering::Relaxed)) })
+            }),
+            None,
+        );
+        assert_eq!(h.app.control_switch.status(), Status::Listening(27878));
+        h.call("ui.prefs", json!({"open":"Assistant"}));
+        h.frames(4);
+        reveal_card_action(&mut h, "prefs:agent_control").unwrap();
+        h.step(&json!({"click":{"handle":"prefs:agent_control"}})).unwrap();
+        assert!(!h.app.preferences.agent_control);
+        control_switch::tick(&mut h.app, 100.0, None);
+        control_switch::tick(&mut h.app, 100.0 + SETTLE_S + 0.01, None);
+        assert!(stopped.load(Ordering::Relaxed));
+        assert_eq!(h.app.control_switch.status(), Status::Off);
     }
 
     /// #26214: a connection test the operating system has no thread for ends with that reason at

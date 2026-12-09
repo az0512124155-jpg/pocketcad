@@ -1,0 +1,6 @@
+{
+  "en": {
+    "ai.prefs.control_unavailable": "Not available in this app yet",
+    "ai.prefs.control_unavailable_note": "To connect an MCP agent, open PocketCAD on a computer and enable agent connections in Settings → Extend → Assistant → Agents through MCP."
+  }
+}
