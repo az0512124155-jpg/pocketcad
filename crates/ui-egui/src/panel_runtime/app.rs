@@ -1496,6 +1496,13 @@ pub(crate) fn tick_app(app: &mut crate::SolveApp, ctx: &egui::Context) {
             && let Some(host) = &mut integration.host
         {
             host.set_header_action_visible(InstanceId("history".into()), ControlId("play".into()), app.preferences.history_play_button);
+            // Tablets keep History's header to the steps themselves: first, previous, next and last
+            // leave it for the panel's menu, which lists the actions its header hides.
+            if crate::prefs::TABLET_DEFAULTS {
+                for control in crate::ui_kit::HistoryTransport::ALL {
+                    host.set_header_action_visible(InstanceId("history".into()), ControlId(control.id().into()), false);
+                }
+            }
             // The chevron raises the bottom row to the 2D Timeline and lowers it again; a History in a side column has neither.
             let history = InstanceId("history".into());
             for (action, shown) in [
