@@ -4614,6 +4614,110 @@ mod tests {
         assert_ne!(h.app.cam.back(), before.back(), "the middle button still orbits");
     }
 
+    /// PocketCAD's tablet mouse: a fresh install starts on the mapping whose middle drag orbits
+    /// and Shift+middle pans (Blender), with the browser wheel zooming at the cursor, while
+    /// desktop keeps Fusion and Automatic. Only absent values take this; a saved choice stays.
+    #[test]
+    fn tablet_mouse_defaults_follow_the_build() {
+        use serde_json::json;
+        let defaults = crate::prefs::Prefs::default();
+        if crate::prefs::TABLET_DEFAULTS {
+            assert_eq!(defaults.nav, "blender", "middle orbits, Shift+middle pans");
+            assert_eq!(defaults.browser_scroll_wheel, crate::prefs::BrowserScrollWheel::AlwaysZoom, "a plugged-in mouse's wheel zooms");
+        } else {
+            assert_eq!(defaults.nav, "fusion");
+            assert_eq!(defaults.browser_scroll_wheel, crate::prefs::BrowserScrollWheel::Automatic);
+        }
+        assert!(defaults.zoom_to_cursor, "the wheel zooms at the cursor on every build");
+        assert_eq!(defaults.middle_double_click, "home", "a middle double-click goes home on every build");
+        let absent = crate::prefs::lenient(&json!({}));
+        assert_eq!(absent.nav, defaults.nav, "an absent saved value takes this build's mapping");
+        assert_eq!(absent.browser_scroll_wheel, defaults.browser_scroll_wheel, "an absent saved wheel choice takes this build's default");
+    }
+
+    /// The tablet mouse mapping end to end: middle drag orbits, Shift+middle pans (the view's
+    /// orientation and distance stay), and a plain right click opens the quick menu.
+    #[test]
+    fn tablet_mouse_middle_orbits_shift_middle_pans_and_right_click_opens_the_menu() {
+        use serde_json::json;
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        crate::prefs::choose_nav_preset(&mut h.app.preferences, crate::prefs::nav_preset("blender"));
+        h.app.preferences.orbit_cursor_wrap = false;
+        let before = h.app.cam;
+
+        h.call("ui.drag", json!({"x0":800,"y0":400,"x1":850,"y1":440,"button":"middle","steps":20}));
+        assert_ne!(h.app.cam.back(), before.back(), "a middle drag orbits");
+        assert_eq!(h.app.cam.distance, before.distance, "orbiting does not zoom");
+        let orbited = h.app.cam;
+
+        h.call("ui.drag", json!({"x0":800,"y0":400,"x1":850,"y1":440,"button":"middle","shift":true,"steps":20}));
+        assert_eq!(h.app.cam.back(), orbited.back(), "Shift+middle pans: the orientation stays");
+        assert_ne!(h.app.cam.target, orbited.target, "Shift+middle pans: the target moves");
+        assert_eq!(h.app.cam.distance, orbited.distance, "panning does not zoom");
+
+        // Ctrl+middle drags zoom: the distance moves, the orientation stays.
+        let panned = h.app.cam;
+        h.call("ui.drag", json!({"x0":800,"y0":400,"x1":800,"y1":440,"button":"middle","ctrl":true,"steps":20}));
+        assert_eq!(h.app.cam.back(), panned.back(), "Ctrl+middle zooms: the orientation stays");
+        assert_ne!(h.app.cam.distance, panned.distance, "Ctrl+middle zooms: the distance moves");
+
+        // A right drag is not bound in this mapping: it leaves the camera alone (the right
+        // button is the context menu's, as the blender preset's bindings say).
+        let zoomed = h.app.cam;
+        h.call("ui.drag", json!({"x0":800,"y0":400,"x1":850,"y1":440,"button":"right","steps":20}));
+        assert_eq!(h.app.cam, zoomed, "a right drag does not move the camera");
+
+        // A plain right click (press and release at one point, in separate frames as a real
+        // mouse sends them) opens the menu and moves nothing. Hovering first also puts the
+        // pointer in the viewport, which is what hover highlighting reads.
+        let at = h.app.viewport.rect.expect("viewport").center();
+        let still = h.app.cam;
+        h.app.synthetic.push(egui::Event::PointerMoved(at));
+        h.frames(3);
+        assert!(h.app.viewport.mouse.is_some(), "hovering the viewport reaches it");
+        for pressed in [true, false] {
+            h.app.synthetic.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.frames(2);
+        }
+        assert!(h.app.viewport.context_menu.is_some(), "a right click opens the quick menu");
+        assert_eq!(h.app.cam, still, "a right click does not move the camera");
+    }
+
+    /// The tablet mouse's wheel: a bare wheel step over the view zooms (at the cursor when
+    /// `zoom_to_cursor` is on, as it is by default), on the mapping a tablet starts with.
+    /// The browser build's own classification of a small smooth step as a wheel step under
+    /// AlwaysZoom is covered with the other `WebWheelGestures` tests.
+    #[test]
+    fn tablet_mouse_wheel_zooms_on_the_blender_mapping() {
+        use serde_json::json;
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        crate::prefs::choose_nav_preset(&mut h.app.preferences, crate::prefs::nav_preset("blender"));
+        h.app.preferences.smooth_wheel_zoom = false;
+        h.app.preferences.zoom_to_cursor = true;
+        h.call("ui.move", json!({"x":800,"y":500}));
+        h.frames(2);
+        assert!(h.app.viewport.mouse.is_some(), "hovering the view reaches the viewport");
+        let before = h.app.cam;
+        let height = before.half_height();
+        h.app.synthetic.push(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 120.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.frame();
+        assert_eq!(h.app.cam.back(), before.back(), "the wheel zooms without turning the view");
+        assert!((h.app.cam.half_height() - height * (-0.18_f64).exp()).abs() < 1e-6, "a 120-point wheel step zooms in by the usual factor");
+    }
+
     #[test]
     fn solidworks_device_and_mouse_keep_turning_with_the_same_screen_axes() {
         use super::*;
