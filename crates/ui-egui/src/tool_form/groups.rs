@@ -8,15 +8,18 @@ pub(crate) fn stack(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let t = Tokens::get();
     kit::scope(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(t.space_6, 0.0);
-        ui.spacing_mut().interact_size.y = t.space_14;
+        // The dense 14 pt minimum is for a mouse; on a tablet the grouped controls keep
+        // the touch height the dialog's scoped tokens give their rows.
+        ui.spacing_mut().interact_size.y = if crate::prefs::TABLET_DEFAULTS { crate::dialogs::TOUCH_CONTROL_HEIGHT } else { t.space_14 };
         add(ui);
     });
 }
 
 pub(crate) fn region(ui: &mut Ui, rect: Rect, key: impl egui::AsIdSalt) -> Ui {
+    let t = Tokens::get();
     let mut child = ui.new_child(UiBuilder::new().id_salt(key).max_rect(rect).layout(Layout::top_down(Align::Min)));
-    child.spacing_mut().item_spacing = vec2(Tokens::get().space_6, Tokens::get().space_8);
-    child.spacing_mut().interact_size.y = Tokens::get().space_14;
+    child.spacing_mut().item_spacing = vec2(t.space_6, t.space_8);
+    child.spacing_mut().interact_size.y = if crate::prefs::TABLET_DEFAULTS { crate::dialogs::TOUCH_CONTROL_HEIGHT } else { t.space_14 };
     child
 }
 
