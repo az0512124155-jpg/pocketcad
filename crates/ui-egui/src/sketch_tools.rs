@@ -1368,10 +1368,26 @@ pub(crate) fn glyph_px_now() -> f32 {
     GLYPH_PX.with(Cell::get)
 }
 
+fn pick_glyph<T>(glyphs: impl Iterator<Item = (T, Pos2)>, pos: Pos2, glyph: f32) -> Option<(T, Pos2)> {
+    let reach = glyph * 0.6;
+    if !crate::prefs::TABLET_DEFAULTS {
+        return nearest_glyph(glyphs, pos, reach);
+    }
+    let side = (reach * 2.0).max(crate::sketch_palette::TABLET_TARGET);
+    glyphs
+        .filter(|(_, center)| egui::Rect::from_center_size(*center, egui::Vec2::splat(side)).contains(pos))
+        .min_by(|(_, a), (_, b)| a.distance_sq(pos).total_cmp(&b.distance_sq(pos)))
+}
+
 /// The constraint glyph under a screen position (its constraint id).
 pub fn glyph_at(pos: Pos2) -> Option<String> {
-    let reach = GLYPH_PX.with(Cell::get) * 0.6;
-    GLYPHS.with(|g| nearest_glyph(g.borrow().iter().map(|(id, c)| (id.as_str(), *c)), pos, reach).map(|(id, _)| id.to_owned()))
+    GLYPHS.with(|g| pick_glyph(g.borrow().iter().map(|(id, c)| (id.as_str(), *c)), pos, glyph_px_now()).map(|(id, _)| id.to_owned()))
+}
+
+/// Only the visible badge, for resolving overlap with an enlarged dimension target.
+pub(crate) fn over_visible_glyph(pos: Pos2) -> bool {
+    let size = egui::Vec2::splat(glyph_px_now());
+    GLYPHS.with(|g| g.borrow().iter().any(|(_, center)| egui::Rect::from_center_size(*center, size).contains(pos)))
 }
 
 /// Constraint glyphs drawn last frame: (constraint id, screen centre).
@@ -2799,6 +2815,11 @@ pub fn glyph_px(scale: f32) -> f32 {
     GLYPH * scale
 }
 
+fn canvas_glyph_size(scale: f32) -> f32 {
+    let size = glyph_px(scale);
+    if crate::prefs::TABLET_DEFAULTS { size.max(24.0) } else { size }
+}
+
 /// How far below and to the right of the pointer's hot spot a cursor can reach (screen pixels):
 /// an arrow or a hand hangs down and to the right of the point it marks.
 const CURSOR_REACH: f32 = 32.0;
@@ -2966,7 +2987,11 @@ pub(crate) fn sketch_px_per_mm(plane: &Plane, proj: &Proj) -> Option<f32> {
 }
 
 fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Pos2>) {
+    let tablet = crate::prefs::TABLET_DEFAULTS;
     let Some(sid) = active_sketch(app) else {
+        if tablet {
+            clear_glyphs();
+        }
         crate::sketch_group_canvas::clear();
         DETACH_PREVIEW.with(|c| *c.borrow_mut() = None);
         return;
@@ -2974,12 +2999,15 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
     // While a dimension's value is typed, the glyphs sit where that value puts their geometry.
     let st = crate::dim_view::preview_world(app).unwrap_or_else(|| crate::open_meshing::session_world(&app.session));
     let Some(ss) = st.sketch(sid) else {
+        if tablet {
+            clear_glyphs();
+        }
         crate::sketch_group_canvas::clear();
         DETACH_PREVIEW.with(|c| *c.borrow_mut() = None);
         return;
     };
     // The badge's side, from Preferences › Sketch (#10794); 15 px at the default.
-    let glyph = glyph_px(app.preferences.constraint_glyph_scale);
+    let glyph = canvas_glyph_size(app.preferences.constraint_glyph_scale);
     let scale = glyph / GLYPH;
     GLYPH_PX.with(|g| g.set(glyph));
     if ss.sketch.view.hide_constraints {
@@ -3000,6 +3028,15 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
         return;
     }
     let tk = solidcraft_theme::Tokens::get();
+    let glyph_ink = if tablet { tk.text } else { tk.glyph_text };
+    let glyph_edge = if tablet { tk.control_border } else { tk.glyph_edge };
+    let paint_glyph = |rect, icon, ink: egui::Color32| {
+        if tablet {
+            crate::icons::paint_ink(painter, rect, icon, ink);
+        } else {
+            crate::icons::paint_icon(painter, rect, icon, f32::from(ink.a()) / 255.0);
+        }
+    };
     let picked = PICKED.with(|p| p.borrow().clone());
     // Where each glyph goes: beside its entity (to its left, away from the line), every entity
     // of a two-entity constraint getting one; glyphs that would overlap step along. A glyph
@@ -3045,7 +3082,9 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
         };
         let step = if dir.is_some() { egui::vec2(side.y, -side.x) } else { egui::vec2(1.0, 0.0) };
         let free = |sp: Pos2| !placed.iter().any(|(_, q, _, _)| q.distance(sp) < glyph + 1.0);
-        let start = |s: egui::Vec2| base + s * (glyph * 0.9);
+        // Keep the larger tap area clear of the curve or point the badge describes.
+        let offset = if tablet { (glyph * 0.9).max(crate::sketch_palette::TABLET_TARGET * 0.75) } else { glyph * 0.9 };
+        let start = |s: egui::Vec2| base + s * offset;
         let side = if on_dim(start(side)) && !on_dim(start(-side)) { -side } else { side };
         // Step along until clear of other glyphs, preferring a spot clear of dimension
         // values too.
@@ -3064,7 +3103,7 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
     }
     // The hovered glyph instance (a Parallel draws one per entity, all with the same id).
     let hovered_at = hover
-        .and_then(|h| nearest_glyph(placed.iter().map(|(id, q, _, fixed)| ((id.as_str(), *fixed), *q)), h, glyph * 0.6))
+        .and_then(|h| pick_glyph(placed.iter().map(|(id, q, _, fixed)| ((id.as_str(), *fixed), *q)), h, glyph))
         .map(|((id, fixed), q)| (id.to_owned(), fixed, q));
     let hovered = hovered_at.as_ref().filter(|(_, fixed, _)| fixed.is_none()).map(|(id, _, _)| id.clone());
     let hovered_fixed = hovered_at.as_ref().and_then(|(_, fixed, _)| *fixed);
@@ -3107,14 +3146,14 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
     for (id, sp, base, fixed) in &placed {
         if let Some(fixed) = fixed {
             let lit = hovered_fixed == Some(*fixed);
-            let col = if lit { tk.accent } else { tk.glyph_text };
+            let col = if lit { tk.accent } else { glyph_ink };
             if sp.distance(*base) > glyph * 1.6 {
                 painter.line_segment([*base, *sp], Stroke::new(0.8, tk.text_dim.gamma_multiply(0.6)));
             }
             let r = egui::Rect::from_center_size(*sp, egui::vec2(glyph, glyph));
             painter.rect_filled(r, tk.radius_sm.saturating_sub(1), if lit { tk.accent_soft } else { tk.glyph_bg });
-            painter.rect_stroke(r, tk.radius_sm.saturating_sub(1), Stroke::new(1.0, if lit { col } else { tk.glyph_edge }), egui::StrokeKind::Inside);
-            crate::icons::paint_icon(painter, r.shrink(2.0 * scale), "c_fix", f32::from(col.a()) / 255.0);
+            painter.rect_stroke(r, tk.radius_sm.saturating_sub(1), Stroke::new(1.0, if lit { col } else { glyph_edge }), egui::StrokeKind::Inside);
+            paint_glyph(r.shrink(2.0 * scale), "c_fix", col);
             drawn_fixed.push((id.clone(), *sp));
             continue;
         }
@@ -3131,11 +3170,11 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
         } else if lit {
             tk.accent
         } else if redundant {
-            tk.glyph_text.gamma_multiply(0.45)
+            glyph_ink.gamma_multiply(0.45)
         } else if crate::sketch_group_canvas::held(&held, &group) {
-            tk.glyph_text.gamma_multiply(crate::sketch_group_canvas::HELD_FADE)
+            glyph_ink.gamma_multiply(crate::sketch_group_canvas::HELD_FADE)
         } else {
-            tk.glyph_text
+            glyph_ink
         };
         // A faint leader back to the entity when the glyph was pushed away from it.
         if sp.distance(*base) > glyph * 1.6 {
@@ -3146,7 +3185,7 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
         painter.rect_stroke(
             r,
             tk.radius_sm.saturating_sub(1),
-            Stroke::new(1.0, if failing || lit { col } else { tk.glyph_edge }),
+            Stroke::new(1.0, if failing || lit { col } else { glyph_edge }),
             egui::StrokeKind::Inside,
         );
         let pattern_icon = ss.sketch.patterns.iter().find(|p| p.instances.first().and_then(|i| i.constraints.first()) == Some(id)).map(|p| {
@@ -3157,7 +3196,7 @@ fn glyphs(app: &SolveApp, painter: &egui::Painter, proj: &Proj, hover: Option<Po
             }
         });
         if let Some(icon) = pattern_icon.or_else(|| glyph_icon(c.kind.name())) {
-            crate::icons::paint_icon(painter, r.shrink(2.0 * scale), icon, f32::from(col.a()) / 255.0);
+            paint_glyph(r.shrink(2.0 * scale), icon, col);
         }
         drawn.push((id.clone(), *sp));
     }
@@ -3386,16 +3425,20 @@ pub(crate) fn current_snap_labels() -> Vec<&'static str> {
 /// Place a snap/constraint preview badge row near `sp` without overlapping placed constraint glyphs
 /// or the tool-cursor badge.
 fn clear_snap_badge_rect(app: &SolveApp, painter: &egui::Painter, view_rect: egui::Rect, sp: egui::Pos2, size: egui::Vec2, glyph: f32) -> egui::Rect {
-    let default_rect = crate::tool_cursor::clear_of_badge(app, painter, view_rect, egui::Rect::from_min_size(sp + egui::vec2(12.0, -24.0), size));
-    let glyph_rects: Vec<egui::Rect> = GLYPHS.with(|g| {
+    let offset = if crate::prefs::TABLET_DEFAULTS { egui::vec2(20.0, -size.y - 16.0) } else { egui::vec2(12.0, -24.0) };
+    let default_rect = crate::tool_cursor::clear_of_badge(app, painter, view_rect, egui::Rect::from_min_size(sp + offset, size));
+    let mut occupied: Vec<egui::Rect> = GLYPHS.with(|g| {
         g.borrow()
             .iter()
             .chain(FIXED_GLYPHS.with(|f| f.borrow().clone()).iter())
             .map(|(_, c)| egui::Rect::from_center_size(*c, egui::vec2(glyph, glyph)).expand(2.0))
             .collect()
     });
-    let clear_of_glyphs = |cand: egui::Rect| !glyph_rects.iter().any(|g| g.intersects(cand));
-    if clear_of_glyphs(default_rect) {
+    if crate::prefs::TABLET_DEFAULTS {
+        occupied.extend(crate::dim_view::text_rects().into_iter().map(|(_, rect)| rect.expand(2.0)));
+    }
+    let clear_of_annotations = |cand: egui::Rect| !occupied.iter().any(|rect| rect.intersects(cand));
+    if clear_of_annotations(default_rect) {
         return default_rect;
     }
     let step = glyph + 4.0;
@@ -3418,7 +3461,7 @@ fn clear_snap_badge_rect(app: &SolveApp, painter: &egui::Painter, view_rect: egu
     for require_in_view in [true, false] {
         for min in &mins {
             let cand = crate::tool_cursor::clear_of_badge(app, painter, view_rect, egui::Rect::from_min_size(*min, size));
-            if clear_of_glyphs(cand) && (!require_in_view || view_rect.contains_rect(cand)) {
+            if clear_of_annotations(cand) && (!require_in_view || view_rect.contains_rect(cand)) {
                 return cand;
             }
         }
@@ -3459,7 +3502,7 @@ fn paint_badge_row(
         return;
     }
     let tk = solidcraft_theme::Tokens::get();
-    let glyph = glyph_px(app.preferences.constraint_glyph_scale);
+    let glyph = canvas_glyph_size(app.preferences.constraint_glyph_scale);
     let scale = glyph / GLYPH;
     let gap = (3.0 * scale).round();
     let badges: Vec<(&'static str, Option<&'static str>, f32)> = items
@@ -3476,9 +3519,11 @@ fn paint_badge_row(
     let mut x = r.left();
     for (label, icon, w) in badges {
         let badge = egui::Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(w, glyph));
-        painter.rect_filled(badge, rounding, tk.glyph_bg);
+        let tablet = crate::prefs::TABLET_DEFAULTS;
+        painter.rect_filled(badge, rounding, if tablet { tk.accent_soft } else { tk.glyph_bg });
         painter.rect_stroke(badge, rounding, Stroke::new(1.0, tk.accent), egui::StrokeKind::Inside);
         match icon {
+            Some(icon) if tablet => crate::icons::paint_ink(painter, badge.shrink(2.0 * scale), icon, tk.accent),
             Some(icon) => crate::icons::paint_accented(painter, badge.shrink(2.0 * scale), icon, None, 1.0),
             None => {
                 painter.text(badge.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(tk.font_micro * scale), tk.accent);
@@ -3537,6 +3582,9 @@ fn snap_hint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         painter.add(egui::Shape::dashed_line(&[from, sp], Stroke::new(1.0, tk.rubber_band), 5.0, 4.0));
     }
     crate::scenario::publish_count("sketch_align_guides", guides.len() as f64);
+    if crate::prefs::TABLET_DEFAULTS {
+        painter.circle_stroke(sp, tk.space_8, Stroke::new(2.0, tk.accent));
+    }
     paint_snap_badges(app, painter, proj.rect, sp, &snap.labels, true);
 }
 
