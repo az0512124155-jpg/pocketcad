@@ -32,6 +32,41 @@ fn loading_the_old_stock_bar_adds_selection_once_and_preserves_custom_bars() {
     assert_eq!(h.app.preferences.navigation_bar.slots, ["home", "fit"]);
 }
 
+/// The stock bar from before the selection menu existed gains the menu in its place and keeps
+/// everything else — Orbit, Pan and Zoom included, on every build — along with its edge and slot
+/// options as saved. A composed bar is never touched. The short tablet bar stays what it is: the
+/// fresh/reset default of a tablet build, not a replacement for a saved bar.
+#[test]
+fn upgrading_the_old_stock_bar_adds_selection_and_preserves_the_rest() {
+    crate::navigation_slots::install();
+    let mut bar = NavigationBar::default();
+    bar.slots = ["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "visual_style", "display"]
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
+    bar.edge = NavigationEdge::Top;
+    bar.slot_options.insert("visual_style".to_owned(), SlotOptions { shows: MenuDisplay::IconOnly });
+    crate::navigation_slots::upgrade_legacy_bar(&mut bar);
+    assert_eq!(bar.slots, ["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"]);
+    assert_eq!(bar.edge, NavigationEdge::Top);
+    assert_eq!(bar.slot_options.get("visual_style").map(|option| option.shows), Some(MenuDisplay::IconOnly));
+
+    bar.slots = vec!["home".to_owned(), "fit".to_owned()];
+    crate::navigation_slots::upgrade_legacy_bar(&mut bar);
+    assert_eq!(bar.slots, ["home", "fit"], "a composed bar is kept");
+
+    let fresh = NavigationBar::default().slots;
+    let expected: Vec<String> = (if crate::prefs::TABLET_DEFAULTS {
+        vec!["fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"]
+    } else {
+        vec!["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"]
+    })
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(fresh, expected, "a fresh bar is this build's stock bar");
+}
+
 #[test]
 fn selection_mode_icons_resolve_to_real_masters() {
     crate::navigation_slots::install();
