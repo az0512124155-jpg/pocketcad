@@ -11544,7 +11544,10 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     if let Some(p) = hover.filter(|_| inside && !finger_double_tap) {
         let pen_select = resp.clicked_by(egui::PointerButton::Primary) && crate::pencil::is_pen_release(app.pen_release, p);
-        if app.tool.is_some() && !freehand {
+        // While touchscreen navigation owns the press, the tool tracks no snapped point: the
+        // finger is turning or panning the view, not aiming. A tap's lift frame owns nothing, so
+        // its preview and click still land. A pen's touches never enter touch navigation here.
+        if app.tool.is_some() && !freehand && !app.viewport.touch.owned() {
             crate::tools::on_hover(app, &proj, p, mods.shift);
         }
         // Trim also trims by press and drag across the pieces to remove (its own release handling,
@@ -11606,7 +11609,13 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         // A side button pressed under the held middle one is CATIA's turn or zoom (#14589): its
         // release picks nothing, accepts no dimension and opens no menu.
         let (left_chord, right_chord) = side_chord_presses(app, ui);
+        // A frame whose pointer navigation owns clicks nothing: egui translates only the first
+        // touch into its pointer, so a two-finger pinch or pan around a still first finger (or a
+        // finger drag that crosses back under egui's click distance on lift) would otherwise also
+        // place the tool's snapped point, accept the dimension or open the menu. `mode` keeps the
+        // touch gesture's mode through its lift frame for exactly this.
         let reference_pick = (resp.clicked() || resp.double_clicked())
+            && mode.is_none()
             && !left_chord
             && !midpoint_geometry
             && !held
@@ -11623,6 +11632,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             dialog.restore_value_focus = true;
         }
         let dim_accept = resp.clicked_by(egui::PointerButton::Primary)
+            && mode.is_none()
             && !left_chord
             && !held
             && !reference_pick
@@ -11630,6 +11640,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !app.viewport.draw_drag_handled
             && crate::dim_view::accept_outside_click(app);
         if resp.clicked()
+            && mode.is_none()
             && !left_chord
             && !finish_tap
             && !ink_color_pick
@@ -11887,9 +11898,10 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         // pan, #22063), not a click of its own. Under CATIA that holds for a right press made under
         // the middle button even when the middle comes up first (`right_chord`).
         let chord = right_chord || (ui.input(|i| i.pointer.middle_down()) && crate::prefs::nav_chord(app, crate::prefs::NavButton::Right).is_some());
-        // egui makes a finger held still a right-click; a held finger is Select Other's or a box's.
+        // egui makes a finger held still a right-click; a held finger is Select Other's or a box's,
+        // and fingers navigating the view (a pinch held still between moves) are neither.
         let finger_hold = crate::select_other::holding(app);
-        if resp.secondary_clicked() && !crate::mouse_gesture::took_press(app) && !chord && !finger_hold {
+        if resp.secondary_clicked() && mode.is_none() && !crate::mouse_gesture::took_press(app) && !chord && !finger_hold {
             if crate::dim_view::placing_radial(app).is_some() {
                 // Placing a dimension on a circle or arc: the view's own menu, with Switch to
                 // Radius / Diameter at its top (`context_menu::viewport_items`).
@@ -15299,6 +15311,70 @@ mod tests {
         assert_ne!(h.app.cam, before, "the finger turned the view");
         assert_eq!(h.app.tool.as_ref().map(|t| t.pts.len()), Some(0), "and placed no point");
         assert!(!h.app.viewport.tool_click);
+    }
+
+    /// egui translates only the first touch into its pointer, so a pinch that spreads the second
+    /// finger around a still first one leaves egui's pointer unmoved: its lift would still be a
+    /// click (placing the tool's snapped point) unless the navigation mode the gesture owns
+    /// through the lift frame suppresses it.
+    #[test]
+    fn a_pinch_around_a_still_first_finger_places_no_point() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.preferences.touchscreen_navigation = true;
+        h.app.pen_seen = true;
+        h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+        h.call("ui.view", json!({"view":"top"}));
+        h.frames(3);
+        h.app.tool = crate::tools::Tool::for_command("sketch.line");
+        h.frames(2);
+        let start = h.app.viewport.rect.unwrap().center();
+        let second_start = start + vec2(40.0, 0.0);
+        let button =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let touch = |id, phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force: None };
+        let before = h.app.cam;
+        h.frame_with(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        h.frame_with(vec![touch(1, egui::TouchPhase::Start, start)]);
+        h.frame_with(vec![touch(2, egui::TouchPhase::Start, second_start)]);
+        let mut second = second_start;
+        for _ in 0..3 {
+            second += vec2(20.0, 0.0);
+            h.frame_with(vec![touch(2, egui::TouchPhase::Move, second)]);
+        }
+        assert_ne!(h.app.cam, before, "the pinch moved the view");
+        h.frame_with(vec![button(start, false), egui::Event::PointerGone, touch(1, egui::TouchPhase::End, start)]);
+        h.frame_with(vec![touch(2, egui::TouchPhase::End, second)]);
+        h.frames(2);
+        assert_eq!(h.app.tool.as_ref().map(|t| t.pts.len()), Some(0), "the pinch's lift places no point");
+        assert!(h.app.viewport.context_menu.is_none(), "and opens no menu");
+    }
+
+    /// Two fingers resting still past egui's long-touch time are a pinch paused between moves,
+    /// not a long press: no context menu opens and a running tool is not finished.
+    #[test]
+    fn two_fingers_held_still_open_no_menu_and_finish_no_tool() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.preferences.touchscreen_navigation = true;
+        h.app.pen_seen = true;
+        h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+        h.call("ui.view", json!({"view":"top"}));
+        h.frames(3);
+        h.app.tool = crate::tools::Tool::for_command("sketch.line");
+        h.frames(2);
+        let start = h.app.viewport.rect.unwrap().center();
+        let button =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let touch = |id, phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force: None };
+        h.frame_with(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        h.frame_with(vec![touch(1, egui::TouchPhase::Start, start)]);
+        h.frame_with(vec![touch(2, egui::TouchPhase::Start, start + vec2(40.0, 0.0))]);
+        h.frames(60);
+        assert!(h.app.tool.is_some(), "the held pinch does not finish the tool");
+        assert!(h.app.viewport.context_menu.is_none(), "and opens no menu");
+        h.frame_with(vec![button(start, false), egui::Event::PointerGone, touch(1, egui::TouchPhase::End, start)]);
+        h.frame_with(vec![touch(2, egui::TouchPhase::End, start + vec2(40.0, 0.0))]);
+        h.frames(2);
+        assert_eq!(h.app.tool.as_ref().map(|t| t.pts.len()), Some(0), "the lift places no point either");
     }
 
     fn finger_tap(h: &mut crate::scenario::Harness, pos: Pos2, id: u64) {
