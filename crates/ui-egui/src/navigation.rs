@@ -7094,6 +7094,29 @@ mod tests {
         assert_eq!(app.cam, pinched, "remaining finger cannot become an accidental orbit");
     }
 
+    /// A pinch that spreads only the second finger still reports the pan centroid and the zoom,
+    /// and the lift of the still first finger still reports the pan mode with no further motion:
+    /// the viewport's click guards rely on that mode surviving the lift frame, because egui's
+    /// pointer (the first touch) itself never moved for egui to turn the lift into a click.
+    #[test]
+    fn touchscreen_pinch_around_a_still_first_finger_keeps_pan_mode_through_lift() {
+        use egui::TouchPhase::{End, Move, Start};
+        let ctx = crate::fonts::test_context();
+        let rect = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(700.0, 500.0));
+        let mut time = 0.0;
+        let mut touch = super::TouchNavigation::default();
+        touch_motion_frame(&mut touch, &ctx, vec![finger(1, Start, 300.0, 300.0), finger(2, Start, 400.0, 300.0)], &mut time, rect);
+        let motion = touch_motion_frame(&mut touch, &ctx, vec![finger(2, Move, 460.0, 300.0)], &mut time, rect);
+        assert_eq!(motion.mode, Some(super::NavMode::Pan));
+        assert_eq!(motion.delta, egui::vec2(30.0, 0.0));
+        assert!(motion.zoom > 1.0, "{}", motion.zoom);
+        let lift = touch_motion_frame(&mut touch, &ctx, vec![finger(1, End, 300.0, 300.0)], &mut time, rect);
+        assert!(lift.active);
+        assert_eq!(lift.mode, Some(super::NavMode::Pan), "the lift frame still owns the pointer");
+        assert_eq!(lift.delta, egui::vec2::ZERO);
+        assert_eq!(lift.zoom, 1.0);
+    }
+
     #[test]
     fn touchscreen_pinch_respects_reverse_zoom() {
         use egui::TouchPhase::{Move, Start};
