@@ -18,7 +18,10 @@ macro_rules! navigation_preferences {
             /// Off: the arrows always turn the view, as before.
             browser_arrow_keys: bool = true, PAGE_NAVIGATION => check_tr("prefs.browser_arrow_keys");
             /// Browser-only wheel classification; native platforms keep their scroll phases.
-            browser_scroll_wheel: BrowserScrollWheel = BrowserScrollWheel::Automatic, PAGE_NAVIGATION;
+            /// PocketCAD tablets start at AlwaysZoom: the only wheel a tablet browser hears is a
+            /// plugged-in mouse's (fingers pinch and drag instead), and a bare vertical step of any
+            /// size then zooms at the cursor rather than being guessed a two-finger swipe.
+            browser_scroll_wheel: BrowserScrollWheel = if crate::prefs::TABLET_DEFAULTS { BrowserScrollWheel::AlwaysZoom } else { BrowserScrollWheel::Automatic }, PAGE_NAVIGATION;
             /// The browser's one-time question to make a smooth mouse wheel zoom was answered "don't ask again".
             browser_wheel_hint_dismissed: bool = false, PAGE_NAVIGATION;
             /// Opt in to rotation through both poles with roll, without the Shift axis-snap spring.
@@ -59,7 +62,11 @@ macro_rules! navigation_preferences {
             /// Mouse gestures: a ring of tools on the right button.
             mouse_gestures: crate::mouse_gesture::Config = Default::default(), PAGE_NAVIGATION;
             /// Mouse mapping: `fusion`, `solidworks` or `inventor`.
-            nav: String = "fusion".into(), PAGE_NAVIGATION;
+            /// PocketCAD tablets start on `blender` (middle drag orbits, Shift+middle pans,
+            /// Ctrl+middle zooms, right drag leaves the camera to the context menu), the mapping a
+            /// mouse plugged into the tablet uses; desktop starts on `fusion` as before. A saved
+            /// choice is the person's and is never replaced.
+            nav: String = if crate::prefs::TABLET_DEFAULTS { "blender".into() } else { "fusion".into() }, PAGE_NAVIGATION;
             /// What dragging a mouse button does when the user has chosen it, by button (`left`, `middle`,
             /// `right`, `extra1`, `extra2`): `orbit`, `pan`, `zoom` or `none`, after any keys (`shift+`,
             /// `ctrl+`, `alt+`). A button that is absent follows the mouse mapping. Empty by default.
