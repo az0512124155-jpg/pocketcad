@@ -186,3 +186,13 @@ fn constraint_icons_in_the_selection_do_not_hide_the_lines_constraints() {
         assert!(listed.contains(&id.to_string()), "{id} missing from {listed:?}");
     }
 }
+
+/// Tablet builds draw plain action rows large (finger-sized) and leave separators, check rows
+/// and submenus as they are.
+#[test]
+fn touch_rows_enlarge_only_plain_actions() {
+    assert!(touch_row(Item::action("solid.fillet", "Fillet", "fillet")).detail.is_some());
+    assert!(touch_row(Item::sep()).detail.is_none());
+    assert!(touch_row(Item::action("view.grid", "Grid", "grid").checked(true)).detail.is_none());
+    assert!(touch_row(Item::submenu("more", "More", "", vec![Item::action("a", "A", "")])).detail.is_none());
+}

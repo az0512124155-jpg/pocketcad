@@ -2997,7 +2997,14 @@ pub fn canvas_value_field(ui: &mut Ui, id: egui::Id, value: &mut String, keep_ta
     let margins = 2.0 * ui.spacing().button_padding.x;
     let width = grown_width(ui, value, &egui::TextStyle::Body.resolve(ui.style()), t.space_24 * 3.0, margins);
     // At least that wide: in an area the space left is last frame's width, which can't grow.
-    let mut edit = egui::TextEdit::singleline(value).id(id).desired_width(width).min_size(vec2(width, 0.0)).background_color(t.input_fill());
+    // Tablet builds: tall enough (with the value box's frame) for a finger to tap into.
+    let height = if crate::ribbon::TOUCH { 38.0 } else { 0.0 };
+    let mut edit = egui::TextEdit::singleline(value)
+        .id(id)
+        .desired_width(width)
+        .min_size(vec2(width, height))
+        .align(egui::Align2::LEFT_CENTER)
+        .background_color(t.input_fill());
     if !hint.is_empty() {
         edit = edit.hint_text(solidcraft_ui_text::tr_label(hint).to_owned());
     }

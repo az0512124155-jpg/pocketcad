@@ -7,10 +7,11 @@ use solidcraft_theme::Tokens;
 pub const NAV_BORDER: f32 = 1.0;
 pub const NAV_PADDING: f32 = 3.0;
 pub const NAV_GAP: f32 = 2.0;
-pub const NAV_BOTTOM: f32 = 7.0;
+/// Tablet builds ([`crate::ribbon::TOUCH`]) keep the bar a little further from the screen's gesture edge.
+pub const NAV_BOTTOM: f32 = if crate::ribbon::TOUCH { 12.0 } else { 7.0 };
 pub const NAV_EDGE: f32 = 12.0;
 pub const NAV_SEPARATOR: f32 = 9.0;
-pub const NAV_SEPARATOR_HEIGHT: f32 = 18.0;
+pub const NAV_SEPARATOR_HEIGHT: f32 = if crate::ribbon::TOUCH { 24.0 } else { 18.0 };
 pub const NAV_MENU_LEFT: f32 = 7.0;
 pub const NAV_MENU_RIGHT: f32 = 6.0;
 pub const NAV_MENU_GAP: f32 = 5.0;
@@ -33,7 +34,8 @@ pub const NAV_MENU_INSET: f32 = 8.0;
 pub const NAV_ROW_GAP: f32 = 9.0;
 pub const NAV_FOCUS_WIDTH: f32 = 2.0;
 pub const NAV_FOCUS_OFFSET: f32 = 1.0;
-pub const NAV_IDLE_OPACITY: f32 = 0.45;
+/// A finger never hovers, so on tablet builds the idle bar stays readable rather than faint.
+pub const NAV_IDLE_OPACITY: f32 = if crate::ribbon::TOUCH { 0.7 } else { 0.45 };
 pub const NAV_HIDDEN_OPACITY: f32 = 0.4;
 pub const NAV_FADE_SECONDS: f32 = 0.12;
 pub const NAV_TOOLTIP_DELAY: f64 = 0.8;
@@ -91,6 +93,8 @@ pub struct NavigationMetrics {
 impl NavigationMetrics {
     pub fn for_size(size: NavigationSize) -> Self {
         match size {
+            // Tablet builds: 44 pt buttons, the smallest comfortable finger target.
+            NavigationSize::Regular if crate::ribbon::TOUCH => Self { button: 44.0, icon: 22.0, radius: 13, button_radius: 10 },
             NavigationSize::Regular => Self { button: 32.0, icon: 18.0, radius: 10, button_radius: 7 },
             NavigationSize::Compact => Self { button: 26.0, icon: 16.0, radius: 9, button_radius: 6 },
         }

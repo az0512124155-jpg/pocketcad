@@ -125,13 +125,37 @@ pub const ANGLE_ORDER: [usize; 3] = [2, 1, 0];
 pub const LEN_PX: f64 = 110.0;
 
 /// How near a handle a press still takes it (px): the widest, the centre ball.
-pub const HIT_TOLERANCE: f32 = 9.0;
+/// Tablet builds take a finger's press from further (a 44 pt ball target).
+pub const HIT_TOLERANCE: f32 = if crate::prefs::TABLET_DEFAULTS { 22.0 } else { 9.0 };
+/// How near an arrow's or a ring's line a press still takes it (px).
+const LINE_REACH: f32 = if crate::prefs::TABLET_DEFAULTS { 16.0 } else { 6.0 };
+const RING_REACH: f32 = if crate::prefs::TABLET_DEFAULTS { 14.0 } else { 5.0 };
 
 thread_local! {
     /// The last triad drawn: centre, arrow length in mm and frame (for scenarios and tests).
     static LAST: RefCell<Option<(Vec3, f64, [Vec3; 3])>> = const { RefCell::new(None) };
     /// The next triad drawn leaves a press it is not already dragging to what lies under it.
     static YIELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static INPUT_EXCLUSION: std::cell::Cell<egui::Rect> = const { std::cell::Cell::new(egui::Rect::NOTHING) };
+}
+
+/// Keep new modeling gestures out of the viewport navigator while drawing canvas controls.
+pub(crate) struct InputExclusion(egui::Rect);
+
+impl InputExclusion {
+    pub(crate) fn enter(rect: egui::Rect) -> Self {
+        Self(INPUT_EXCLUSION.replace(rect))
+    }
+}
+
+impl Drop for InputExclusion {
+    fn drop(&mut self) {
+        INPUT_EXCLUSION.set(self.0);
+    }
+}
+
+pub(crate) fn input_excluded(p: Pos2) -> bool {
+    INPUT_EXCLUSION.get().contains(p)
 }
 
 /// Make the next [`show`] give way: a press goes to what lies under it; a drag carries on.
@@ -288,7 +312,7 @@ fn hit(s: &Shapes, p: Pos2) -> Option<Handle> {
     if s.ball.distance(p) < HIT_TOLERANCE {
         return Some(Handle::Ball);
     }
-    if let Some((i, ..)) = s.arrows.iter().find(|(_, a, b, _)| seg_dist(p, *a, *b) < 6.0) {
+    if let Some((i, ..)) = s.arrows.iter().find(|(_, a, b, _)| seg_dist(p, *a, *b) < LINE_REACH) {
         return Some(Handle::Axis(*i));
     }
     if let Some((i, _)) = s.planes.iter().find(|(_, q)| in_quad(p, q)) {
@@ -296,7 +320,7 @@ fn hit(s: &Shapes, p: Pos2) -> Option<Handle> {
     }
     // From some views two rings lie almost on top of each other: the nearest takes the press.
     let near = |pts: &Vec<Pos2>| pts.windows(2).map(|w| seg_dist(p, w[0], w[1])).fold(f32::MAX, f32::min);
-    s.rings.iter().map(|(i, pts)| (*i, near(pts))).filter(|r| r.1 < 5.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| Handle::Ring(i))
+    s.rings.iter().map(|(i, pts)| (*i, near(pts))).filter(|r| r.1 < RING_REACH).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| Handle::Ring(i))
 }
 
 /// Millimetres per screen pixel at a point.
@@ -438,8 +462,11 @@ fn show_with(ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj, id: egui::
     // egui starts a drag after the pointer has moved. Pick the handle under the
     // original press so that a fast first move cannot switch the constraint.
     let yielding = YIELD.with(|y| y.replace(false));
-    let hovered =
-        if state.is_none() && !yielding { press.or(pointer).filter(|_| ui.rect_contains_pointer(proj.rect)).and_then(|p| hit(&sh, p)) } else { None };
+    let hovered = if state.is_none() && !yielding {
+        press.or(pointer).filter(|p| !input_excluded(*p) && ui.rect_contains_pointer(proj.rect)).and_then(|p| hit(&sh, p))
+    } else {
+        None
+    };
     let active = state.map(|s| s.handle).or(hovered);
     let hot = |h: Handle| active == Some(h);
     let col = |h: Handle, i: usize| if hot(h) { tk.accent } else { tk.axes()[i.min(2)] };
@@ -474,7 +501,7 @@ fn show_with(ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj, id: egui::
                 _ => None,
             })
         })?;
-        let owned = ui.clip_rect().intersect(proj.rect).contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());
+        let owned = !input_excluded(at) && ui.clip_rect().intersect(proj.rect).contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());
         owned.then(|| hit(&sh, at)).flatten()
     };
     let click = |h: Option<Handle>| {
