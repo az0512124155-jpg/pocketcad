@@ -119,6 +119,9 @@ pub const ICON_SPLIT_WIDTH: f32 = if TOUCH { ICON_BUTTON_WIDTH + TOUCH_SPLIT_EXT
 pub const ICON_GROUP_HEIGHT: f32 = ICON_BUTTON_HEIGHT + if TOUCH { TOUCH_TARGET + 5.0 } else { 26.0 };
 
 pub const BUTTON_GAP: f32 = 3.0;
+/// Width of the keyboard-focus ring on buttons, cells, tabs and section headers: the same
+/// 1.5 pt accent outline the app bar paints, so where the keyboard is reads at a glance.
+const FOCUS_RING_WIDTH: f32 = 1.5;
 pub const BUTTON_MIN_WIDTH: f32 = 54.0;
 pub const BUTTON_MAX_WIDTH: f32 = 76.0;
 pub const BUTTON_LABEL_PADDING: f32 = 10.0;
@@ -895,12 +898,18 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
                 } else {
                     dropdown_arrow(&painter, ar.center(), t.text_dim);
                 }
+                if arrow.has_focus() {
+                    painter.rect_stroke(ar, ar_radius, Stroke::new(FOCUS_RING_WIDTH, t.accent), egui::StrokeKind::Inside);
+                }
                 arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s.name));
                 drawn_button.split = Some(arrow);
             } else if labels {
                 let color = if b.enabled && !b.planned { t.text } else { t.text_dim };
                 let galley = button_galley(&painter, b.label, whole.width() - BUTTON_LABEL_PADDING, color);
                 painter.galley(pos2(whole.center().x, label_top(whole, galley.size().y)), galley, t.text);
+            }
+            if !b.app_paints && drawn_button.response.has_focus() {
+                painter.rect_stroke(br, br_radius, Stroke::new(FOCUS_RING_WIDTH, t.accent), egui::StrokeKind::Inside);
             }
             drag_onto(&painter, &drawn_button.response, b.id, Some(br), gi, &mut out.actions);
             out.buttons.push(drawn_button);
@@ -933,6 +942,9 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
                 }
                 crate::tint::button(&painter, cell, t.radius_sm, fill, c.enabled);
                 crate::tint::icon(&painter, Rect::from_center_size(cell.center(), vec2(15.0, 15.0)), c.icon, if c.enabled { 1.0 } else { 0.35 });
+                if resp.has_focus() {
+                    painter.rect_stroke(cell, t.radius_sm, Stroke::new(FOCUS_RING_WIDTH, t.accent), egui::StrokeKind::Inside);
+                }
                 for prefix in h.cell {
                     solidcraft_ui_registry::publish_target(&handle(prefix, c.id), cell);
                 }
@@ -978,6 +990,9 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
             solidcraft_ui_registry::publish_rect(&handle(h.running, group.key), lr);
         } else if group.open || hot {
             painter.rect_filled(lr, t.radius_sm, if group.open { accent.soft } else { t.hover });
+        }
+        if lresp.has_focus() {
+            painter.rect_stroke(lr, t.radius_sm, Stroke::new(FOCUS_RING_WIDTH, t.accent), egui::StrokeKind::Inside);
         }
         if let Some(r) = hidden_reveal.filter(|r| !r.preview) {
             paint_reveal(&painter, lr, &accent, r.strength, true);
@@ -1271,6 +1286,9 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tab.label));
                     let style = tab_style(&t, tab.accent, tab.contextual, active, response.hovered());
                     ui.painter().rect(tr, corner, style.fill, Stroke::new(1.0, style.outline), egui::StrokeKind::Inside);
+                    if response.has_focus() {
+                        ui.painter().rect_stroke(tr, corner, Stroke::new(FOCUS_RING_WIDTH, t.accent), egui::StrokeKind::Inside);
+                    }
                     text(ui, tr.center(), tab.label, t.font_button, style.ink, active || tab.contextual);
                     if TOUCH && active && !tab.contextual {
                         // A short soft-blue bar on the row's edge ties the tab to its groups below.
