@@ -25,13 +25,15 @@ The web app reads the canvas's PointerEvents (`pointerdown`, `pointermove`, `poi
 
 The desktop app gets every main-window event from eframe (`App::repaint_on_window_event`). winit 0.30 has no pen events. On Windows a pen's `WM_POINTER` messages arrive as touches, with the pen's pressure as their force. On macOS and X11 a tablet pen moves the mouse, and Wayland's tablet protocol isn't read. So on the desktop the pen's tilt, twist, barrel buttons, eraser and hover are missing, and on Windows a pen shows up as a touch. Fixing that needs native pen input, without patching winit or egui.
 
+The native Android app gets every window event the same way (`App::repaint_on_window_event` in `apps/pocketcad-android`), and its reader (`apps/pocketcad-android/src/touch.rs`) labels each touch from the MotionEvent tool type the vendored winit now forwards on `Touch::tool_type` (finger, stylus, mouse, eraser or palm; see `vendor/README.md`). A palm makes no pointer event. Barrel/eraser button bits and pen hover are not in a winit `Touch`, so a pen event carries only the tip bit, and a pen's pressure is its touch force. The stream goes through the same `raw_input_hook_with_input` as the web app's.
+
 ## Behaviour that reads the source
 
 - Pen selection uses the reported source, with Pencil mode on or off: taps toggle picks, empty taps clear, and double-taps select the whole body or sketch (`pencil.rs`, `viewport.rs`). Pencil mode controls finger navigation and double-taps. Pen presses and lifts, fingers going down and mirrored pen touches all come from the stream.
 - Palm rejection (Pencil mode only): one touch that lands while the pen tip is down is a palm. It doesn't click, it doesn't move the view, and it isn't a finger tap, until it lifts. If a second touch lands while that palm is still down, both become fingers of one gesture, so two fingers still pan and pinch-zoom the view while the pen stays down. A palm that landed on a panel can't take the view this way. With Pencil mode off nothing changes.
 - Mouse behaviour is the same as before. egui's events for the mouse are untouched.
 
-## Adding a platform (iOS, Android, a native pen)
+## Adding a platform (iOS, a native pen)
 
 1. Read the platform's own events (UITouch with `type`, `force`, `altitudeAngle`, `azimuthAngle(in:)` and `coalescedTouches`/`predictedTouches` on iOS; MotionEvent tool types and axes on Android) and build one `PointerEvent` per event, with positions in egui points.
 2. Set `source` from the platform's own device type. Never infer it from position or timing. Use `Unknown` when the platform doesn't say.

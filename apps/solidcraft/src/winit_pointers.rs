@@ -139,7 +139,15 @@ mod tests {
     use winit::event::{DeviceId, Touch};
 
     fn touch(id: u64, phase: TouchPhase, x: f64, force: Option<Force>) -> WindowEvent {
-        WindowEvent::Touch(Touch { device_id: DeviceId::dummy(), phase, location: PhysicalPosition::new(x, 40.0), force, id })
+        WindowEvent::Touch(Touch {
+            device_id: DeviceId::dummy(),
+            phase,
+            location: PhysicalPosition::new(x, 40.0),
+            force,
+            // SolidCraft (vendored winit): only Android reports a tool type; the desktop reader labels touches as fingers.
+            tool_type: winit::event::ToolType::Unknown,
+            id,
+        })
     }
 
     /// Mouse motion and buttons come through as the mouse, in points, with the held buttons.

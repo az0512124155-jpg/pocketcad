@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::input::{
+    InputEvent, KeyAction, Keycode, MotionAction, ToolType as AndroidToolType,
+};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -404,6 +406,16 @@ impl<T: 'static> EventLoop<T> {
                     for pointer in pointers {
                         let location =
                             PhysicalPosition { x: pointer.x() as _, y: pointer.y() as _ };
+                        // SolidCraft: keep the MotionEvent tool type on the touch, so a pen is
+                        // not read as a finger (see `event::ToolType`).
+                        let tool_type = match pointer.tool_type() {
+                            AndroidToolType::Finger => event::ToolType::Finger,
+                            AndroidToolType::Stylus => event::ToolType::Stylus,
+                            AndroidToolType::Mouse => event::ToolType::Mouse,
+                            AndroidToolType::Eraser => event::ToolType::Eraser,
+                            AndroidToolType::Palm => event::ToolType::Palm,
+                            _ => event::ToolType::Unknown,
+                        };
                         trace!(
                             "Input event {device_id:?}, {phase:?}, loc={location:?}, \
                              pointer={pointer:?}"
@@ -416,6 +428,7 @@ impl<T: 'static> EventLoop<T> {
                                 location,
                                 id: pointer.pointer_id() as u64,
                                 force: Some(Force::Normalized(pointer.pressure() as f64)),
+                                tool_type,
                             }),
                         };
                         callback(event, self.window_target());

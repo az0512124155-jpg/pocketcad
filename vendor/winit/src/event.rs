@@ -816,6 +816,29 @@ pub enum TouchPhase {
     Cancelled,
 }
 
+/// What kind of tool made a [`Touch`].
+///
+/// SolidCraft: a pen is not a finger, and the platforms that can tell them apart say which
+/// tool a contact came from so applications can treat a pen's tap, a finger's drag and a
+/// palm differently instead of guessing. Only Android reports it today (from the MotionEvent
+/// tool type); every other platform reports [`ToolType::Unknown`].
+#[derive(Debug, Hash, PartialEq, Eq, Clone, Copy)]
+#[non_exhaustive]
+pub enum ToolType {
+    /// The platform did not say what made the touch, or it is a kind this enum does not name.
+    Unknown,
+    /// A finger (or another bare touch).
+    Finger,
+    /// A stylus, by its tip.
+    Stylus,
+    /// A mouse reporting as a touch.
+    Mouse,
+    /// A stylus's eraser end, or a stylus held inverted.
+    Eraser,
+    /// A palm. Platforms report it so applications can reject it.
+    Palm,
+}
+
 /// Represents a touch event
 ///
 /// Every time the user touches the screen, a new [`TouchPhase::Started`] event with an unique
@@ -856,6 +879,14 @@ pub struct Touch {
     ///   sensitivity, force will either be 0.0 or 1.0. Also see the
     ///   [android documentation](https://developer.android.com/reference/android/view/MotionEvent#AXIS_PRESSURE).
     pub force: Option<Force>,
+    /// What kind of tool made this touch, where the platform reports one.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - **Android:** the MotionEvent's tool type (finger, stylus, mouse, eraser or palm).
+    /// - **Other platforms:** [`ToolType::Unknown`] today; they do not say yet.
+    // SolidCraft: see `ToolType`.
+    pub tool_type: ToolType,
     /// Unique identifier of a finger.
     pub id: u64,
 }
@@ -1089,6 +1120,7 @@ mod tests {
                     location: (0.0, 0.0).into(),
                     id: 0,
                     force: Some(event::Force::Normalized(0.0)),
+                    tool_type: event::ToolType::Unknown,
                 }));
                 with_window_event(ThemeChanged(crate::window::Theme::Light));
                 with_window_event(Occluded(true));
@@ -1178,6 +1210,7 @@ mod tests {
             location: (0.0, 0.0).into(),
             id: 0,
             force: Some(event::Force::Normalized(0.0)),
+            tool_type: event::ToolType::Unknown,
         }
         .clone();
         let _ =

@@ -53,6 +53,8 @@ impl TouchHandler for WinitState {
                 phase: TouchPhase::Started,
                 location: location.to_physical(scale_factor),
                 force: None,
+                // SolidCraft: Android-only tool type (see event::ToolType).
+                tool_type: crate::event::ToolType::Unknown,
                 id: id as u64,
             }),
             window_id,
@@ -96,6 +98,8 @@ impl TouchHandler for WinitState {
                 phase: TouchPhase::Ended,
                 location: touch_point.location.to_physical(scale_factor),
                 force: None,
+                // SolidCraft: Android-only tool type (see event::ToolType).
+                tool_type: crate::event::ToolType::Unknown,
                 id: id as u64,
             }),
             window_id,
@@ -141,6 +145,8 @@ impl TouchHandler for WinitState {
                 phase: TouchPhase::Moved,
                 location: touch_point.location.to_physical(scale_factor),
                 force: None,
+                // SolidCraft: Android-only tool type (see event::ToolType).
+                tool_type: crate::event::ToolType::Unknown,
                 id: id as u64,
             }),
             window_id,
@@ -173,6 +179,8 @@ impl TouchHandler for WinitState {
                     phase: TouchPhase::Cancelled,
                     location,
                     force: None,
+                    // SolidCraft: Android-only tool type (see event::ToolType).
+                    tool_type: crate::event::ToolType::Unknown,
                     id: id as u64,
                 }),
                 window_id,

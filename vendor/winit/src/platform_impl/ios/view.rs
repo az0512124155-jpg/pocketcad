@@ -532,6 +532,8 @@ impl WinitView {
                     id: touch_id,
                     location: physical_location,
                     force,
+                    // SolidCraft: Android-only tool type (see event::ToolType).
+                    tool_type: crate::event::ToolType::Unknown,
                     phase,
                 }),
             }));

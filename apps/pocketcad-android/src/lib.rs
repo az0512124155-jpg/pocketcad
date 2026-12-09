@@ -54,6 +54,10 @@ struct Pocket {
     save_error: Rc<RefCell<Option<String>>>,
     /// The focused field for which the user has opened the soft keyboard.
     keyboard_field: Option<egui::Id>,
+    /// The egui context, for the scale `repaint_on_window_event` reads touches at.
+    ctx: egui::Context,
+    /// The window's touches with their tool type, for the app's raw input stream.
+    pointers: touch::PointerReader,
 }
 
 impl Pocket {
@@ -89,7 +93,7 @@ impl Pocket {
         }
         // The empty design takes Units of new designs, as in the other apps.
         solidcraft_ui_egui::prefs::apply_new_design(&mut app);
-        Self { app, save_error, keyboard_field: None }
+        Self { app, save_error, keyboard_field: None, ctx: cc.egui_ctx.clone(), pointers: touch::PointerReader::default() }
     }
 }
 
@@ -114,9 +118,15 @@ impl eframe::App for Pocket {
             self.app.set_status(error, true);
         }
     }
+    /// Every window event goes to the raw input stream first, source and all (a pen is not a
+    /// finger); the answer is only about painting, so eframe keeps deciding that.
+    fn repaint_on_window_event(&mut self, event: &winit::event::WindowEvent) -> Option<bool> {
+        self.pointers.note(event, self.ctx.pixels_per_point());
+        None
+    }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         touch::cancel_pointer(ctx, raw);
-        self.app.raw_input_hook(raw);
+        self.app.raw_input_hook_with_input(ctx, raw, self.pointers.take());
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui);
