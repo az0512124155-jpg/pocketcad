@@ -102,15 +102,21 @@ pub const COLLAPSED_WIDTH: f32 = 72.0;
 
 /// The gap after each panel (its separator).
 pub const PANEL_GAP: f32 = 1.0;
-pub const GROUP_HEIGHT: f32 = 86.0;
+pub const GROUP_HEIGHT: f32 = if TOUCH { BUTTON_HEIGHT + TOUCH_TARGET + 5.0 } else { 86.0 };
 pub const BUTTON_HEIGHT: f32 = 60.0;
 /// PocketCAD's tablet builds (browser/Android), the same switch as `prefs::TABLET_DEFAULTS` in the
 /// app crate: finger-sized icon buttons and tab row, compact tabs, the right-hand groups trimmed
 /// first. Desktop keeps SolidCraft's sizes.
 pub const TOUCH: bool = cfg!(any(target_arch = "wasm32", target_os = "android"));
-/// Icon-only buttons are at least 40 points high on tablets, a fingertip target.
-pub const ICON_BUTTON_HEIGHT: f32 = if TOUCH { 40.0 } else { 36.0 };
-pub const ICON_GROUP_HEIGHT: f32 = ICON_BUTTON_HEIGHT + 26.0;
+pub(crate) const TOUCH_TARGET: f32 = 44.0;
+/// Icon-only buttons are 44 points square on tablets, a fingertip target.
+pub const ICON_BUTTON_HEIGHT: f32 = if TOUCH { TOUCH_TARGET } else { 36.0 };
+/// An icon-only button's width.
+pub const ICON_BUTTON_WIDTH: f32 = if TOUCH { TOUCH_TARGET } else { 40.0 };
+/// Extra width for a tablet split button's menu target and the divider.
+pub const TOUCH_SPLIT_EXTRA: f32 = TOUCH_TARGET + 1.0;
+pub const ICON_SPLIT_WIDTH: f32 = if TOUCH { ICON_BUTTON_WIDTH + TOUCH_SPLIT_EXTRA } else { 50.0 };
+pub const ICON_GROUP_HEIGHT: f32 = ICON_BUTTON_HEIGHT + if TOUCH { TOUCH_TARGET + 5.0 } else { 26.0 };
 
 pub const BUTTON_GAP: f32 = 3.0;
 pub const BUTTON_MIN_WIDTH: f32 = 54.0;
@@ -123,7 +129,7 @@ pub const BUTTON_LABEL_BOTTOM: f32 = 2.0;
 pub const SECTION_HEIGHT: f32 = 20.0;
 
 /// The » button's room at the end of the panels, kept only while some panel is in it.
-pub const MORE_ROOM: f32 = 40.0;
+pub const MORE_ROOM: f32 = if TOUCH { TOUCH_TARGET + 2.0 } else { 40.0 };
 
 /// Fit panels into `room`, giving up as little as it takes, one small step at a time:
 /// 1. buttons narrow from their measured label widths to their minimum, wrapping and truncating;
@@ -241,7 +247,13 @@ pub fn gallery_cell(at: Pos2, index: usize, labels: bool, small_icons: bool) -> 
 /// The label row under a group's buttons; the small-icon ribbon's is lower, leaving room for
 /// three rows of cells.
 pub fn section_height(small_icons: bool) -> f32 {
-    if small_icons { 16.0 } else { SECTION_HEIGHT }
+    if TOUCH {
+        TOUCH_TARGET
+    } else if small_icons {
+        16.0
+    } else {
+        SECTION_HEIGHT
+    }
 }
 
 /// Choose at most two lines at spaces or after `/`, then truncate each line at
@@ -691,15 +703,14 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
             PanelSize { buttons, gallery: row.small_icons && !g.cells.is_empty() }
         })
         .collect();
-    // The exit group follows the last group and always keeps its room, so it stays reachable at
-    // every width; when groups go into the » menu it moves to the far right, with a gap of its
-    // own before it so the groups on its left collapse before they would touch it.
+    // Give the exit group its own space before fitting the other groups. On tablets it always
+    // sits at the trailing edge, giving Finish Sketch a stable position as tools change.
     let exit_plan = sizes.last().filter(|_| row.exit).map(Plan::full);
     let exit_width = exit_plan.as_ref().map_or(0.0, |p| p.width().max(80.0));
     let exit_gap = if exit_plan.is_some() { 4.0 } else { 0.0 };
     let normal = sizes.len().saturating_sub(usize::from(exit_plan.is_some()));
     let mut plans = fit(sizes.get(..normal).unwrap_or_default(), right - 4.0 - px - exit_width - exit_gap);
-    let exit_right = plans.iter().any(|p| p.fit == Fit::More);
+    let exit_right = TOUCH || plans.iter().any(|p| p.fit == Fit::More);
     plans.extend(exit_plan);
     solidcraft_ui_registry::publish_count(h.collapsed_count, plans.iter().filter(|p| p.fit == Fit::Collapsed).count() as f64);
     solidcraft_ui_registry::publish_count(h.more_count, plans.iter().filter(|p| p.fit == Fit::More).count() as f64);
@@ -709,6 +720,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
     );
     let mut out = Out { actions: Vec::new(), groups: Vec::new(), buttons: Vec::new(), menu_picked: Vec::new(), menu_rows: Vec::new() };
     let mut overflow = Vec::new();
+    let mut ribbon_end = px;
     let accent = row.accent;
     for (gi, (group, plan)) in row.groups.iter().zip(plans).enumerate() {
         if plan.fit == Fit::More {
@@ -750,6 +762,9 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
             .collect();
         if collapsed {
             // One button: the group's icon over a caret; it opens the group's menu.
+            if TOUCH {
+                fresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, group.enabled, group.name));
+            }
             let br = Rect::from_center_size(free.center(), vec2((width - 8.0).max(0.0), button_height));
             solidcraft_ui_registry::publish_handle(&handle(h.collapsed, group.key), br.center());
             if fresp.hovered() && group.enabled {
@@ -771,7 +786,9 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
             button_x += button_width + BUTTON_GAP;
             let mut br = whole;
             if b.split.is_some() {
-                if labels {
+                if TOUCH {
+                    br.max.x -= TOUCH_SPLIT_EXTRA;
+                } else if labels {
                     br.max.y = whole.top() + 32.0;
                 } else {
                     br.max.x -= 14.0;
@@ -779,7 +796,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
             }
             let (br_radius, ar_radius) = if b.split.is_some() {
                 let r = t.radius_sm;
-                if labels {
+                if labels && !TOUCH {
                     (egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r })
                 } else {
                     (egui::CornerRadius { nw: r, ne: 0, sw: r, se: 0 }, egui::CornerRadius { nw: 0, ne: r, sw: 0, se: r })
@@ -839,7 +856,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
                     neutral,
                 });
             } else if let (Some(s), Some(split_id)) = (b.split, split_id) {
-                let ar = if labels {
+                let ar = if labels && !TOUCH {
                     Rect::from_min_max(pos2(whole.left(), br.bottom() + 1.0), pos2(whole.right(), whole.top() + 49.0))
                 } else {
                     Rect::from_min_max(pos2(br.right() + 1.0, whole.top()), whole.right_bottom())
@@ -855,7 +872,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
                 if (drawn_button.response.hovered() && b.enabled) || arrow.hovered() {
                     if !br_active && !ar_active {
                         painter.rect_stroke(br.union(ar), t.radius_sm, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-                        let divider = if labels {
+                        let divider = if labels && !TOUCH {
                             [pos2(whole.left() + 1.0, br.bottom() + 0.5), pos2(whole.right() - 1.0, br.bottom() + 0.5)]
                         } else {
                             [pos2(br.right() + 0.5, whole.top() + 1.0), pos2(br.right() + 0.5, whole.bottom() - 1.0)]
@@ -867,7 +884,11 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
                         painter.rect_stroke(br, br_radius, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
                     }
                 }
-                if labels {
+                if labels && TOUCH {
+                    let galley = button_galley(&painter, s.title, br.width() - BUTTON_LABEL_PADDING, t.text);
+                    painter.galley(pos2(br.center().x, label_top(whole, galley.size().y)), galley, t.text);
+                    dropdown_arrow(&painter, ar.center(), t.text_dim);
+                } else if labels {
                     let galley = button_galley(&painter, s.title, ar.width() - 16.0, t.text);
                     painter.galley(pos2(ar.center().x - 4.0, label_top(whole, galley.size().y)), galley, t.text);
                     dropdown_arrow(&painter, pos2(ar.right() - 6.0, ar.center().y), t.text_dim);
@@ -934,6 +955,9 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
             vec2((width - 2.0 * CARD_INSET).max(0.0), section_height(row.small_icons)),
         );
         let lresp = ui.interact(lr, ui.scope_id().with(("panel", group.key)), Sense::click());
+        if TOUCH {
+            lresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, group.enabled, group.name));
+        }
         solidcraft_ui_registry::publish_handle(&handle(h.section, group.key), lr.center());
         solidcraft_ui_registry::publish_target(&handle(h.section_target, group.key), lr);
         // The commands this group has only in its menu (not drawn as a button or cell).
@@ -961,11 +985,25 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
         }
         let open = group.open || hidden_running;
         let font = if open || hot { crate::type_face::semibold(t.font_caption) } else { FontId::proportional(t.font_caption) };
-        let label_width = painter.layout_no_wrap(group.label.to_string(), font, t.text_dim).size().x;
+        let label_width = painter.layout_no_wrap(group.label.to_string(), font.clone(), t.text_dim).size().x;
         let ink = if open { accent.ink } else { t.text_dim };
-        text(ui, lr.center() - vec2(if exit { 0.0 } else { 6.0 }, 0.0), group.label, t.font_caption, ink, open || hot);
+        let reserve = if exit { 0.0 } else { 12.0 };
+        let caption_width = label_width.min((lr.width() - reserve).max(0.0));
+        let caption = Rect::from_center_size(lr.center() - vec2(reserve / 2.0, 0.0), vec2(caption_width, lr.height()));
+        if TOUCH && caption_width < label_width {
+            crate::paint_text(ui, caption, group.label, font, ink, false);
+        } else {
+            text(ui, caption.center(), group.label, t.font_caption, ink, open || hot);
+        }
         if !exit {
-            dropdown_arrow(&painter, pos2(lr.center().x + label_width / 2.0 + 1.0, lr.center().y + 0.5), ink);
+            if TOUCH {
+                let at = caption.right_center() + vec2(7.0, 0.5);
+                let chevron = if open { ink } else { ink.gamma_multiply(0.7) };
+                crate::dropdown_indicator(&painter, Rect::from_center_size(at, vec2(8.0, 8.0)), chevron);
+            } else {
+                let at = pos2(lr.center().x + label_width / 2.0 + 1.0, lr.center().y + 0.5);
+                dropdown_arrow(&painter, at, ink);
+            }
         }
         if lresp.clicked() && group.enabled {
             out.actions.push(Action::Section { group: gi });
@@ -998,13 +1036,20 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
             previewed: hidden_reveal.is_some_and(|r| r.preview),
         });
         px += width;
-        painter.line_segment([pos2(px, top + 4.0), pos2(px, top + group_height - 3.0)], t.tertiary_border(t.border));
+        // On tablets a short rule beside the buttons only, so the captions read as one calm line.
+        let (rule_top, rule_bottom) = if TOUCH && !labels { (top + 8.0, top + button_height - 4.0) } else { (top + 4.0, top + group_height - 3.0) };
+        painter.line_segment([pos2(px, rule_top), pos2(px, rule_bottom)], t.tertiary_border(t.border));
         px += PANEL_GAP;
+        if !exit {
+            ribbon_end = px;
+        }
     }
     if !overflow.is_empty() {
-        let at = Rect::from_min_size(pos2(px.min(right - exit_width - 40.0), top + 4.0), vec2(38.0, button_height));
+        let end = if TOUCH { ribbon_end } else { px };
+        let inset = if TOUCH { 2.0 } else { 4.0 };
+        let at = Rect::from_min_size(pos2(end.min(right - exit_width - MORE_ROOM), top + inset), vec2(MORE_ROOM - 2.0, button_height));
         ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-            let response = crate::text_button(ui, "\u{bb}", true);
+            let response = if TOUCH { crate::quiet_icon_button_at(ui, at, "chevron", row.more_tip) } else { crate::text_button(ui, "\u{bb}", true) };
             solidcraft_ui_registry::publish_target(h.more, response.rect);
             if response.clicked() || crate::Menu::response_is_open(&response) {
                 let entries = overflow
@@ -1044,7 +1089,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
 }
 
 /// The tab row's height.
-pub const TAB_ROW_HEIGHT: f32 = if TOUCH { 36.0 } else { 30.0 };
+pub const TAB_ROW_HEIGHT: f32 = if TOUCH { TOUCH_TARGET + 2.0 * CARD_INSET } else { 30.0 };
 
 /// Where the tab row publishes its parts: each prefix is followed by a tab's id (or alias) or an
 /// action's id.
@@ -1140,6 +1185,8 @@ pub fn tab_style(t: &Tokens, accent: TabAccent, contextual: bool, active: bool, 
     let (fill, ink, outline) = match (contextual, active) {
         (true, true) => (accent.color, accent.on_fill(t), Color32::TRANSPARENT),
         (true, false) => (idle, t.text, accent.color),
+        // Tablets mark it with an accent underline under the label instead (drawn by [`tabs`]).
+        (false, true) if TOUCH => (idle, accent.ink, Color32::TRANSPARENT),
         (false, true) => (accent.soft, accent.ink, Color32::TRANSPARENT),
         (false, false) => (idle, t.text, Color32::TRANSPARENT),
     };
@@ -1150,7 +1197,8 @@ pub fn tab_style(t: &Tokens, accent: TabAccent, contextual: bool, active: bool, 
 fn tab_width(ui: &egui::Ui, label: &str) -> f32 {
     let t = Tokens::get();
     // Tighter on tablets, so every tab fits an 850-point row without scrolling Model out of view.
-    ui.painter().layout_no_wrap(label.to_string(), crate::type_face::semibold(t.font_button), t.text).size().x + if TOUCH { 16.0 } else { 24.0 }
+    let text = ui.painter().layout_no_wrap(label.to_string(), crate::type_face::semibold(t.font_button), t.text).size().x;
+    if TOUCH { (text + 16.0).max(TOUCH_TARGET) } else { text + 24.0 }
 }
 
 /// Draws the tab row in `row`: the tabs (scrolled sideways when they don't fit), the + button,
@@ -1224,6 +1272,11 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
                     let style = tab_style(&t, tab.accent, tab.contextual, active, response.hovered());
                     ui.painter().rect(tr, corner, style.fill, Stroke::new(1.0, style.outline), egui::StrokeKind::Inside);
                     text(ui, tr.center(), tab.label, t.font_button, style.ink, active || tab.contextual);
+                    if TOUCH && active && !tab.contextual {
+                        // A short soft-blue bar on the row's edge ties the tab to its groups below.
+                        let bar = Rect::from_min_max(pos2(tr.left() + 6.0, row.bottom() - 3.0), pos2(tr.right() - 6.0, row.bottom() - 1.0));
+                        ui.painter().rect_filled(bar, 1.0, tab.accent.color);
+                    }
                     if ui.clip_rect().contains(tr.center()) {
                         // The rectangle published for picking is the strip the clip actually shows:
                         // the last partial tab stops at the clip's edge rather than reaching under

@@ -266,7 +266,7 @@ const APP_BAR_HANDLES: app_bar::Handles<'static> = app_bar::Handles {
 pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
     // PocketCAD's browser and Android builds run on tablets: the compact bar (search beside
     // Settings, the version in the Help menu) leaves the ribbon row and the bar calm.
-    if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+    if crate::prefs::TABLET_DEFAULTS {
         app.header = HeaderLayout::COMPACT;
     }
     let preview_layout = crate::app_bar_custom::preview(app, ui.ctx());
@@ -307,8 +307,7 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
             let version = format!("v{}", crate::update::current_version());
             let url = crate::update::release_notes_url(crate::update::current_version(), crate::update::release_build());
             let file_open = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("sc_file_menu")).unwrap_or(false));
-            let quick_ids: Vec<_> =
-                app.toolbar_custom.quick_access.iter().filter(|id| solidcraft_engine::find_command(id).is_some()).map(String::as_str).collect();
+            let quick_ids: Vec<_> = crate::app_bar_custom::quick_commands(app).map(|(id, _)| id).collect();
             let action = |id, icon, tip, enabled, wide_only| app_bar::BarButton { id, icon, tip, enabled, narrow: true, wide_only };
             let palette_shortcut = crate::keymap::display_for(app, "ui.palette");
             // Narrow windows retain Save; Undo and Redo remain available from their shortcuts and menus.
@@ -344,7 +343,7 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                     .collect(),
                 search: search_in_header(app) && design_shown(app),
                 search_shortcut: palette_shortcut.as_deref(),
-                assistant: crate::agent_chat::app_bar_button_shown(app),
+                assistant: crate::app_bar_custom::available("assistant") && crate::agent_chat::app_bar_button_shown(app),
                 version: (app.header.version == VersionPlace::Header).then_some(app_bar::Version { text: &version, url: &url }),
                 handles: APP_BAR_HANDLES,
             };
@@ -438,10 +437,24 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                 ui.ctx().data_mut(|d| {
                     let id = egui::Id::unique("sc_ribbon_search");
                     d.remove::<Rect>(id);
-                    if let Some(search) = out.search {
+                    if let Some(search) = out.search.filter(|_| !crate::prefs::TABLET_DEFAULTS) {
                         d.insert_temp(id, search);
                     }
                 });
+                if crate::prefs::TABLET_DEFAULTS
+                    && let Some(rect) = out.search
+                {
+                    let label = tr!(app, "cmd.ui.palette");
+                    let clicked = app_bar::paint_motion(ui, "search", rect, |ui| {
+                        ui.add_enabled_ui(!customizing, |ui| ui_kit::quiet_icon_button_at(ui, rect, "zoom", label).clicked()).inner
+                    });
+                    for handle in ["ribbon:search", "shortcut:search", "palette:search"] {
+                        crate::scenario::publish_target(handle, rect);
+                    }
+                    if clicked {
+                        app.start("ui.palette");
+                    }
+                }
             }
             // Transient Update and Managed by controls follow the saved End items.
             let _ = draw_bar_offers(app, ui, &out);
@@ -559,7 +572,7 @@ fn fill_overflow_rows(app: &SolveApp, rows: &mut [app_bar::OverflowItem], shown:
                     .id
                     .strip_prefix("quick:")
                     .and_then(|i| i.parse::<usize>().ok())
-                    .and_then(|i| app.toolbar_custom.quick_access.iter().filter_map(|id| solidcraft_engine::find_command(id)).nth(i))
+                    .and_then(|i| crate::app_bar_custom::quick_commands(app).nth(i).map(|(_, command)| command))
                 {
                     let info = command.info(&app.session);
                     row.label = app.tr_command(command.id, info.label).to_string();
@@ -579,14 +592,14 @@ fn run_overflow_control(app: &mut SolveApp, id: &str) {
             }
         }
         "managed" => crate::prefs::open_at(app, 0),
-        "assistant" => crate::agent_chat::toggle(app),
+        "assistant" if crate::app_bar_custom::available("assistant") => crate::agent_chat::toggle(app),
         "search" => app.start("ui.palette"),
         "leading" => crate::parts_library::toggle(app),
         _ => {
             if let Some(command) = id
                 .strip_prefix("quick:")
                 .and_then(|i| i.parse::<usize>().ok())
-                .and_then(|i| app.toolbar_custom.quick_access.iter().filter_map(|id| solidcraft_engine::find_command(id)).nth(i))
+                .and_then(|i| crate::app_bar_custom::quick_commands(app).nth(i).map(|(_, command)| command))
                 && !end_running_tool(app, command.id)
             {
                 app.start_pinned(command.id, None);
@@ -1894,8 +1907,11 @@ impl<'n> RibbonPanels<'n> {
                         .and_then(|_| children.iter().find(|n| n.hints.priority == Some(Priority::Overflow)))
                         .and_then(command_action)
                         .map_or(selected, |(_, c)| c);
-                    let cell = *purpose == ActionSetPurpose::Gallery;
-                    let persistent = !cell && persistent_available(app, selected.id);
+                    // The desktop constraint gallery is denser than a tablet tap target permits.
+                    // Use ordinary ribbon buttons and their panel menu on touch builds.
+                    let gallery_action = *purpose == ActionSetPurpose::Gallery;
+                    let cell = gallery_action && !ribbon::TOUCH;
+                    let persistent = !gallery_action && persistent_available(app, selected.id);
                     let label = resolve(&action.label);
                     let split_title = title.as_ref().map(resolve).unwrap_or_default();
                     let size = if cell {
@@ -1910,9 +1926,10 @@ impl<'n> RibbonPanels<'n> {
                         } else {
                             &label
                         };
-                        ButtonSize { width: ribbon::button_width(painter, sizing), min_width: BUTTON_MIN_WIDTH }
+                        let menu = if ribbon::TOUCH && split.is_some() { ribbon::TOUCH_SPLIT_EXTRA } else { 0.0 };
+                        ButtonSize { width: ribbon::button_width(painter, sizing) + menu, min_width: BUTTON_MIN_WIDTH + menu }
                     } else {
-                        let width = if split.is_some() { 50.0 } else { 40.0 };
+                        let width = if split.is_some() { ribbon::ICON_SPLIT_WIDTH } else { ribbon::ICON_BUTTON_WIDTH };
                         ButtonSize { width, min_width: width }
                     };
                     let button = PanelButton {
@@ -1984,7 +2001,7 @@ impl<'n> RibbonPanels<'n> {
                     if labels {
                         ButtonSize { width: ribbon::button_width(painter, &b.label), min_width: BUTTON_MIN_WIDTH }
                     } else {
-                        ButtonSize { width: 40.0, min_width: 40.0 }
+                        ButtonSize { width: ribbon::ICON_BUTTON_WIDTH, min_width: ribbon::ICON_BUTTON_WIDTH }
                     }
                 })
                 .collect(),
@@ -2621,7 +2638,7 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
 /// right-click and drag use the shared application-bar editor. Each button uses its own
 /// [`app_bar::BarOut::quick_slots`] position.
 fn quick_access_bar(app: &mut SolveApp, ui: &mut egui::Ui, bar: Rect, slots: &[(usize, f32)], shown: bool) {
-    let commands: Vec<_> = app.toolbar_custom.quick_access.iter().filter_map(|id| solidcraft_engine::find_command(id)).collect();
+    let commands: Vec<_> = crate::app_bar_custom::quick_commands(app).map(|(_, command)| command).collect();
     let mut ids: Vec<_> = slots.iter().filter_map(|&(i, x)| commands.get(i).map(|c| (*c, x))).collect();
     ids.sort_by(|a, b| a.1.total_cmp(&b.1));
     if ids.is_empty() {

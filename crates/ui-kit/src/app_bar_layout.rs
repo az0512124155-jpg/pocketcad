@@ -317,7 +317,7 @@ pub mod application {
 
     /// Every adjacent pair, including chrome and tabs, uses this one spacing rule.
     pub const GAP: f32 = 4.0;
-    pub const ICON_WIDTH: f32 = 26.0;
+    pub const ICON_WIDTH: f32 = if crate::ribbon::TOUCH { crate::ribbon::TOUCH_TARGET } else { 26.0 };
     pub const PILL_HEIGHT: f32 = 20.0;
     pub const SEPARATOR_WIDTH: f32 = 1.0;
     pub const EDIT_SEPARATOR_WIDTH: f32 = SPACE_WIDTH;
@@ -420,6 +420,7 @@ pub mod application {
     }
 
     fn build(width: f32, left: f32, right: f32, m: Measurements, saved: Option<(&Layout, &[&str], &[&str], &[&str])>) -> Spec {
+        let tablet = crate::ribbon::TOUCH;
         let quick_count = m.quick.min(24);
         let action_count = m.actions.len().min(MAX_ITEMS.saturating_sub(16 + quick_count));
         let pill_count = m.pills.len().min(MAX_ITEMS.saturating_sub(14 + action_count + quick_count));
@@ -428,10 +429,16 @@ pub mod application {
         if m.leading.is_some() {
             slots.push(Item::new("leading", Zone::Start, &[ICON_WIDTH], 85));
         }
-        slots.push(Item::new("home", Zone::Start, &[ICON_WIDTH], 85));
+        slots.push(Item::new("home", Zone::Start, &[ICON_WIDTH], if tablet { 65 } else { 85 }));
         slots.push(Item::new("file", Zone::Start, &[clean(m.file).max(ICON_WIDTH)], 255).never_overflow());
         for (i, wide) in m.actions.iter().take(action_count).enumerate() {
-            slots.push(Item::new(&format!("action:{i}"), Zone::Start, &[ICON_WIDTH], if *wide { 80 } else { 90 }));
+            let priority = match (tablet, *wide) {
+                (true, true) => 75,
+                (true, false) => 120,
+                (false, true) => 80,
+                (false, false) => 90,
+            };
+            slots.push(Item::new(&format!("action:{i}"), Zone::Start, &[ICON_WIDTH], priority));
         }
         for i in 0..quick_count {
             slots.push(Item::new(&format!("quick:{i}"), Zone::Start, &[ICON_WIDTH], 70_u8.saturating_sub(i as u8)));
@@ -443,10 +450,10 @@ pub mod application {
             slots.push(Item::new("assistant", Zone::End, &[ICON_WIDTH], 60));
         }
         if let Some((full, _)) = m.search {
-            slots.push(Item::new("search", Zone::End, &[clean(full).max(ICON_WIDTH), ICON_WIDTH], 30));
+            slots.push(Item::new("search", Zone::End, &[clean(full).max(ICON_WIDTH), ICON_WIDTH], if tablet { 110 } else { 30 }));
         }
-        slots.push(Item::new("settings", Zone::End, &[ICON_WIDTH], 90));
-        slots.push(Item::new("help", Zone::End, &[ICON_WIDTH], 90));
+        slots.push(Item::new("settings", Zone::End, &[ICON_WIDTH], if tablet { 115 } else { 90 }));
+        slots.push(Item::new("help", Zone::End, &[ICON_WIDTH], if tablet { 65 } else { 90 }));
         let report_full = CONTENT_PADDING * 2.0 + PILL_ICON + GAP + clean(m.report);
         let report = if m.report_icon_only { vec![PILL_HEIGHT] } else { vec![report_full, PILL_HEIGHT] };
         slots.push(Item::new("report", Zone::End, &report, 40));
