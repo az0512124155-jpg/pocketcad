@@ -6924,6 +6924,7 @@ name = "solidcraft-look"
 version = "0.58.1"
 dependencies = [
  "egui",
+ "image",
  "log",
  "solidcraft-color",
  "solidcraft-theme",

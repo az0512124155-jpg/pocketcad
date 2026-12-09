@@ -246,6 +246,10 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
         .cards(2.0)
         .actions("", "ui.close", None)
         .show(ctx, true, |ui| {
+            // The approved logo, 2048 × 683 px, at most 260 points wide.
+            let width = ui.available_width().min(260.0);
+            let (logo, _) = ui.allocate_exact_size(egui::vec2(width, width * 683.0 / 2048.0), egui::Sense::hover());
+            solidcraft_look::glyphs::logo_lockup(ui.painter(), logo);
             ui_kit::text(ui, &tr!("help.build", version = VERSION, commit = commit(), date = build_date()), ui_kit::Text::Report("version", false));
             ui_kit::text(
                 ui,

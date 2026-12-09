@@ -388,8 +388,9 @@ pub fn system_language() -> &'static str {
         return ENGLISH_ID;
     }
     SYSTEM_LANGUAGE.get_or_init(|| {
-        // Tests read the same words on every PC, whatever its language.
-        if cfg!(test) { ENGLISH_ID } else { match_system_tags(&sys_locale::get_locales().collect::<Vec<_>>()) }
+        // Tests read the same words on every PC, whatever its language. Android builds start in
+        // English: the tablet app's fonts cover English, and the person can pick another language.
+        if cfg!(any(test, target_os = "android")) { ENGLISH_ID } else { match_system_tags(&sys_locale::get_locales().collect::<Vec<_>>()) }
     })
 }
 

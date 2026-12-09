@@ -38,17 +38,17 @@
   <link data-trunk rel="copy-file" href="../../assets/fonts/noto-sans-tc/NotoSansTC-Regular.otf" data-target-path="fonts/noto-sans-tc" />
   <link data-trunk rel="copy-file" href="../../assets/fonts/noto-sans-tc/OFL.txt" data-target-path="fonts/noto-sans-tc" />
   <link data-trunk rel="css" href="../../assets/styles/web/loading.css" />
-  <link data-trunk rel="copy-file" href="../../assets/branding/pocketcad/pocketcad-mark.svg" />
+  <link data-trunk rel="copy-file" href="../../assets/branding/pocketcad/pocketcad-mark.png" />
   <!-- Installable as an app (manifest.webmanifest); the icons are the Linux exports of the app mark. -->
   <meta name="theme-color" content="#343840">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" type="image/svg+xml" href="pocketcad-mark.svg">
+  <link rel="icon" type="image/png" href="pocketcad-mark.png">
   <link data-trunk rel="copy-file" href="manifest.webmanifest" />
   <link data-trunk rel="copy-file" href="channel-storage.txt" />
 </head>
 <body>
   <canvas id="solidcraft_canvas"></canvas>
-  <div id="solidcraft_loading" role="status"><img src="pocketcad-mark.svg" alt="" width="96" height="96"><span class="sr-only">Loading PocketCAD&hellip;</span></div>
+  <div id="solidcraft_loading" role="status"><img src="pocketcad-mark.png" alt="" width="96" height="96"><span class="sr-only">Loading PocketCAD&hellip;</span></div>
   <script>
     // Offline use and updates (sw.js; written into release builds by `cargo xtask web-offline`).
     if ("serviceWorker" in navigator) {

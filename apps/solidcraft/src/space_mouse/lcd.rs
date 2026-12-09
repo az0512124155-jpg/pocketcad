@@ -5,15 +5,16 @@
 //! the keys still run their jobs from smed's `key` events, so the `command` callbacks smed also
 //! sends are ignored. smed draws the page; SolidCraft sends names, labels and SVG icons.
 
+use base64::Engine as _;
 use smed_client::{App, ClientMessage, Command, Environment};
 use solidcraft_ui_egui::space_mouse::ButtonJob;
 use std::collections::BTreeMap;
 
 /// The one environment's id. Its name is the Buttons section's, translated.
 const ENVIRONMENT: &str = "buttons";
-/// SolidCraft's icon in the display's header, by the id it is sent under.
-const APP_ICON: &str = "solidcraft";
-const APP_SVG: &str = include_str!("../../../../assets/branding/logo/solidcraft-mark.svg");
+/// PocketCAD's approved mark in the display's header, by the id it is sent under.
+const APP_ICON: &str = "pocketcad";
+const APP_PNG: &[u8] = include_bytes!("../../../../assets/branding/pocketcad/pocketcad-mark-approved.png");
 
 /// What the display shows: plain data, compared every frame, with icons by name only (their SVG is
 /// looked up when the page is sent).
@@ -96,7 +97,8 @@ fn page_of(
 /// choice. smed forgets all of it when the connection ends, so a new connection gets the whole page
 /// again. What is unavailable goes separately ([`unavailable`]).
 pub fn messages(page: &Page) -> Vec<ClientMessage> {
-    let mut messages = vec![ClientMessage::SetIcon { id: APP_ICON.into(), svg: Some(APP_SVG.into()), png: None }];
+    let mut messages =
+        vec![ClientMessage::SetIcon { id: APP_ICON.into(), svg: None, png: Some(base64::engine::general_purpose::STANDARD.encode(APP_PNG)) }];
     let mut sent: Vec<&str> = Vec::new();
     let mut commands: Vec<Command> = Vec::new();
     for tile in page.tiles.iter().chain(&page.long) {
@@ -114,7 +116,7 @@ pub fn messages(page: &Page) -> Vec<ClientMessage> {
             commands.push(command);
         }
     }
-    messages.push(ClientMessage::SetCommands { app: App::new("SolidCraft").with_icon(APP_ICON), commands });
+    messages.push(ClientMessage::SetCommands { app: App::new("PocketCAD").with_icon(APP_ICON), commands });
     messages.push(environments(page));
     messages.push(ClientMessage::SetEnvironment { id: ENVIRONMENT.into() });
     messages

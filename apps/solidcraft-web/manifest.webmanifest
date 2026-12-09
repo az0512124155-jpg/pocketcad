@@ -9,6 +9,6 @@
   "theme_color": "#343840",
   "categories": ["productivity", "utilities"],
   "icons": [
-    { "src": "pocketcad-mark.svg", "sizes": "any", "type": "image/svg+xml" }
+    { "src": "pocketcad-mark.png", "sizes": "366x392", "type": "image/png" }
   ]
 }

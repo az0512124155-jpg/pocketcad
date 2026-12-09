@@ -114,30 +114,57 @@ pub fn breadcrumb(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     p.line_segment([pos2(c.x + 1.5, c.y), pos2(c.x - 1.5, c.y + 3.0)], s);
 }
 
-/// The PocketCAD mark (a cube outline with a blue centre), 20 points high, centred on `c` (the
-/// application bar). PocketCAD's own mark replaces SolidCraft's, whose logo is under LICENSE-BRAND.
-pub fn brand_mark(p: &egui::Painter, c: Pos2) {
-    let t = solidcraft_theme::Tokens::get();
-    brand_mark_styled(p, c, 20.0, t.app_bar_text, t.accent);
-}
+/// The approved PocketCAD logo, the exact file from `assets/branding/pocketcad/` (SHA-256
+/// CFFA6692…). Not redrawn: only the mark's box is shown, a crop of the image, not an edit.
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/branding/pocketcad/pocketcad-logo-full.png");
+/// The mark's box in the 2048 × 683 logo, in pixels (x 101–466, y 161–552).
+const MARK_UV: (f32, f32, f32, f32) = (101.0 / 2048.0, 161.0 / 683.0, 467.0 / 2048.0, 553.0 / 683.0);
 
-/// The same mark as a single quiet silhouette.
-pub fn brand_mark_silhouette(p: &egui::Painter, c: Pos2, height: f32, ink: Color32) {
-    brand_mark_styled(p, c, height, ink, ink);
-}
+/// The logo texture, decoded once per context. `None` if the bytes fail to decode (shown as nothing).
+#[derive(Clone)]
+struct LogoTexture(Option<egui::TextureHandle>);
 
-fn brand_mark_styled(p: &egui::Painter, c: Pos2, height: f32, ink: Color32, dot: Color32) {
-    // Drawn on a 32-unit grid centred on (16, 16); the cube is 19 units high.
-    let s = height / 19.0;
-    let m = |x: f32, y: f32| pos2(c.x + (x - 16.0) * s, c.y + (y - 16.0) * s);
-    let edge = Stroke::new(2.0 * s, ink);
-    let hex = [(16.0, 6.5), (24.5, 11.1), (24.5, 20.9), (16.0, 25.5), (7.5, 20.9), (7.5, 11.1)];
-    p.add(egui::Shape::closed_line(hex.iter().map(|&(x, y)| m(x, y)).collect(), edge));
-    let inner = Stroke::new(2.0 * s, ink.gamma_multiply(0.55));
-    for (x, y) in [(16.0, 25.5), (24.5, 11.1), (7.5, 11.1)] {
-        p.line_segment([m(16.0, 16.0), m(x, y)], inner);
+fn logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("pocketcad-logo-texture");
+    if let Some(cached) = ctx.data(|d| d.get_temp::<LogoTexture>(id)) {
+        return cached.0;
     }
-    p.circle_filled(m(16.0, 16.0), 2.4 * s, dot);
+    let decoded = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok().map(|img| {
+        let rgba = img.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        ctx.load_texture("pocketcad-logo", egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR)
+    });
+    if decoded.is_none() {
+        log::error!("the PocketCAD logo did not decode");
+    }
+    ctx.data_mut(|d| d.insert_temp(id, LogoTexture(decoded.clone())));
+    decoded
+}
+
+/// The full approved logo (mark and wordmark), filling `rect`, for the About window.
+pub fn logo_lockup(p: &egui::Painter, rect: Rect) {
+    if let Some(texture) = logo_texture(p.ctx()) {
+        p.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+/// The PocketCAD mark, `height` points high, centred on `c` (the application bar).
+pub fn brand_mark(p: &egui::Painter, c: Pos2) {
+    brand_mark_styled(p, c, 20.0);
+}
+
+/// The same mark at `height`; the logo keeps its own colours, so `_ink` is not used.
+pub fn brand_mark_silhouette(p: &egui::Painter, c: Pos2, height: f32, _ink: Color32) {
+    brand_mark_styled(p, c, height);
+}
+
+fn brand_mark_styled(p: &egui::Painter, c: Pos2, height: f32) {
+    let Some(texture) = logo_texture(p.ctx()) else { return };
+    let (u0, v0, u1, v1) = MARK_UV;
+    // The mark's box is 366 × 392 px, so its width follows from the height.
+    let w = height * (366.0 / 392.0);
+    let rect = Rect::from_center_size(c, vec2(w, height));
+    p.image(texture.id(), rect, Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)), Color32::WHITE);
 }
 
 /// [`Glyphs::cross`]: a cross filling `r`.
