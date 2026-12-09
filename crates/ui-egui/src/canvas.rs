@@ -524,6 +524,9 @@ pub(crate) fn chamfer_face_dirs(app: &SolveApp, d: &Dialog, at: Vec3) -> Option<
 
 /// Whether a dynamically registered canvas handle owns this point before navigation.
 pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
+    if compass_exclusion(app, proj.rect).contains(p) {
+        return false;
+    }
     // The triad only registers an egui hit widget after a handle is under the pointer.
     // Test its geometry before navigation, including the first frame entering a handle.
     crate::joint_handles::owns_pointer(app, proj, p)
@@ -549,6 +552,14 @@ pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
         || app.quick_measure.details().is_some() && app.quick_measure.labels.contains(p)
 }
 
+fn compass_exclusion(app: &SolveApp, rect: egui::Rect) -> egui::Rect {
+    if crate::prefs::TABLET_DEFAULTS && crate::navigation_bar_view::canvas_caps(app).orbit {
+        crate::viewport::axis_rect(app, rect)
+    } else {
+        egui::Rect::NOTHING
+    }
+}
+
 /// Quick measurement's open X, Y and Z distances (#24308): the measured line and its X, Y and Z
 /// path with their labels, drawn and dragged as the Measure tool's are.
 fn quick_measure_paths(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
@@ -565,6 +576,7 @@ fn quick_measure_paths(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pa
 /// Draw the manipulator and the value box (called by the viewport after the model is drawn).
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
     let _tool_window = ToolWindow::enter(app);
+    let _gizmo_input = crate::gizmo::InputExclusion::enter(compass_exclusion(app, proj.rect));
     crate::extrude_face_snap::set(None);
     // Plane Along Path's handle owns the pointer only where this frame draws it.
     if let Some(d) = app.dialog.as_mut() {
@@ -2168,7 +2180,8 @@ pub(crate) fn box_size(ui: &egui::Ui, area: egui::Id, label: &str, note: Option<
 }
 
 /// How far (logical points) from an arrow's stem a press still takes the arrow.
-const ARROW_STEM_REACH: f32 = 6.0;
+/// Tablet builds reach further, so a finger on the stem takes it.
+const ARROW_STEM_REACH: f32 = if crate::prefs::TABLET_DEFAULTS { 14.0 } else { 6.0 };
 
 /// An extrude direction turned the other way: One Side and Two Sides swap with their reversed
 /// forms; Symmetric has none.
@@ -2183,7 +2196,8 @@ fn reversed_direction(direction: usize) -> Option<usize> {
 }
 
 /// The square about an arrow's tip a press takes the arrow in (logical points).
-const ARROW_TIP: f32 = 20.0;
+/// 44 pt on tablet builds: a finger-sized target.
+const ARROW_TIP: f32 = if crate::prefs::TABLET_DEFAULTS { 44.0 } else { 20.0 };
 
 /// The room a value box placed past an arrow leaves around where a press takes the arrow.
 const ARROW_BOX_GAP: f32 = 12.0;

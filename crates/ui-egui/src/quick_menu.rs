@@ -62,14 +62,26 @@ pub(crate) fn fitting(app: &SolveApp) -> Vec<Item> {
 /// The menu's rows: the commands that take the selection, else the studio's tools.
 pub(crate) fn items(app: &SolveApp) -> Vec<Item> {
     let fit = fitting(app);
-    if !fit.is_empty() {
-        return fit;
-    }
-    crate::mouse_gesture::items(app, crate::mouse_gesture::Studio::of(app))
+    let rows = if fit.is_empty() { crate::mouse_gesture::items(app, crate::mouse_gesture::Studio::of(app)) } else { fit };
+    if crate::prefs::TABLET_DEFAULTS { rows.into_iter().map(touch_row).collect() } else { rows }
 }
 
-/// Opens the quick menu at `at`.
+/// Tablet builds: an action row drawn large (an icon tile and its label, 48 pt tall) so a finger
+/// or pen hits it; separators, headings, submenus and check rows keep their shape.
+fn touch_row(item: Item) -> Item {
+    if item.is_sep() || item.is_heading() || !item.children.is_empty() || item.lazy_children || item.checked.is_some() || item.detail.is_some() {
+        return item;
+    }
+    item.detail(crate::ui_kit::ItemDetail::default())
+}
+
+/// How far from the finger the menu opens on tablet builds, so the hand does not cover its
+/// first row and the picked face stays in sight (points).
+const FINGER: egui::Vec2 = egui::vec2(28.0, -20.0);
+
+/// Opens the quick menu at `at` (beside it on tablet builds).
 pub fn open(app: &mut SolveApp, at: Pos2) {
+    let at = if crate::prefs::TABLET_DEFAULTS { at + FINGER } else { at };
     crate::context_menu::open_for(app, at, Target::Quick);
 }
 

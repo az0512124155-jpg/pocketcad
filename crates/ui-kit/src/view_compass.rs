@@ -4,7 +4,7 @@
 //! [`OrbitStep`]; the app turns the camera.
 //! Every tip publishes its handle (`axis_view:<axis>`) to the widget registry while it is drawn.
 use crate::BackingTooltipExt as _;
-use egui::{Pos2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Pos2, Rect, Sense, Stroke, vec2};
 use solidcraft_theme::Tokens;
 
 /// How far a tip is from the centre, before [`ART_SCALE`].
@@ -13,6 +13,13 @@ const AXIS_LENGTH: f64 = 38.0;
 const ART_SCALE: f64 = 0.84;
 /// The compass circle's radius: anywhere inside drags the view.
 const RADIUS: f32 = 49.5;
+/// Tablet builds ([`crate::ribbon::TOUCH`]): how near a tip a finger still takes it, and the
+/// side of the Home and Turn Around chips' hit squares (44 pt; their drawn chips stay small).
+const TOUCH_TIP_REACH: f32 = 16.0;
+const TOUCH_CHIP_HIT: f32 = 44.0;
+const BADGE_RADIUS: f32 = 10.0;
+const BADGE_SPACING: f32 = 2.0 * BADGE_RADIUS + 1.0;
+const BADGE_MAX_OFFSET: f32 = 34.0;
 
 /// The six signed world axes, by name.
 pub const AXES: [(&str, [f64; 3]); 6] = [
@@ -97,6 +104,10 @@ pub fn tip_offset([x, y]: [f64; 2]) -> egui::Vec2 {
 /// The six signed axes as `axes` poses them around `c`, back to front so overlapping tips have
 /// one owner.
 pub fn tips(axes: &ViewAxes, c: Pos2) -> Vec<Tip> {
+    layout_tips(axes, c, crate::ribbon::TOUCH)
+}
+
+fn layout_tips(axes: &ViewAxes, c: Pos2, touch: bool) -> Vec<Tip> {
     let mut tips: Vec<Tip> = AXES
         .into_iter()
         .map(|(name, d)| {
@@ -105,33 +116,188 @@ pub fn tips(axes: &ViewAxes, c: Pos2) -> Vec<Tip> {
         })
         .collect();
     tips.sort_by(|a, b| a.3.total_cmp(&b.3));
+    if touch {
+        // Nearly coincident badges (including the face-on antipodes) need distinct targets.
+        // Move them across the projected shaft so they keep their order along it.
+        for i in 0..tips.len() {
+            for j in i + 1..tips.len() {
+                let gap = tips[j].2 - tips[i].2;
+                if gap.length_sq() >= BADGE_SPACING * BADGE_SPACING {
+                    continue;
+                }
+                let radial = tips[i].2.lerp(tips[j].2, 0.5) - c;
+                let across = if radial.length_sq() < 1.0 {
+                    // Use a diagonal of the two in-plane axes even when the camera is rolled.
+                    let axis = AXES
+                        .iter()
+                        .step_by(2)
+                        .find_map(|&(_, direction)| {
+                            let (screen, depth) = axes.pose(direction);
+                            (depth.abs() < 0.5).then(|| tip_offset(screen).normalized())
+                        })
+                        .unwrap_or(vec2(1.0, 0.0));
+                    (axis + vec2(-axis.y, axis.x)).normalized()
+                } else {
+                    vec2(-radial.y, radial.x).normalized()
+                };
+                let sideways = gap.dot(across);
+                let along_sq = (gap.length_sq() - sideways * sideways).max(0.0);
+                let shift = ((BADGE_SPACING * BADGE_SPACING - along_sq).sqrt() - sideways.abs()) / 2.0;
+                let offset = across * shift.copysign(sideways);
+                tips[i].2 -= offset;
+                tips[j].2 += offset;
+            }
+        }
+        for tip in &mut tips {
+            let offset = tip.2 - c;
+            if offset.length_sq() > BADGE_MAX_OFFSET * BADGE_MAX_OFFSET {
+                tip.2 = c + offset.normalized() * BADGE_MAX_OFFSET;
+            }
+        }
+    }
     tips
 }
 
-/// The front-most tip within reach of `p`.
+/// The nearest visible tip on tablets, using depth when distances tie.
 pub fn hit(tips: &[Tip], p: Pos2) -> Option<usize> {
-    tips.iter().enumerate().rev().find(|(_, (_, _, at, _))| at.distance(p) <= crate::icons::glyphs::axis_radius()).map(|(i, _)| i)
+    if crate::ribbon::TOUCH {
+        nearest_tip(tips, p, TOUCH_TIP_REACH)
+    } else {
+        tips.iter().enumerate().rev().find(|(_, (_, _, at, _))| at.distance(p) <= crate::icons::glyphs::axis_radius()).map(|(i, _)| i)
+    }
+}
+
+fn nearest_tip(tips: &[Tip], p: Pos2, reach: f32) -> Option<usize> {
+    tips.iter()
+        .enumerate()
+        .rev()
+        .map(|(i, tip)| (i, tip.2.distance_sq(p), tip.3))
+        .filter(|(_, distance, _)| *distance <= reach * reach)
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)))
+        .map(|(i, _, _)| i)
+}
+
+/// Keep both touch squares inside the viewport's 116 pt compass reservation, including its
+/// 4 pt upward lift. They also fit the 112 pt reservation when the custom navigator falls back.
+fn chip_rects(c: Pos2, touch: bool) -> [Rect; 2] {
+    let (x, y, size) = if touch { (34.0, -31.0, TOUCH_CHIP_HIT) } else { (37.0, -37.0, 18.0) };
+    [-x, x].map(|x| Rect::from_center_size(c + vec2(x, y), vec2(size, size)))
+}
+
+fn touch_target(tips: &[Tip], chips: [Rect; 2], show_turn: bool, p: Pos2) -> Option<ViewAction> {
+    let tip = nearest_tip(tips, p, TOUCH_TIP_REACH);
+    // A visible badge wins over the enlarged chip box. Beyond the badge, give the chips
+    // their padding before using the extra reach around the axis tips.
+    if tip.is_none_or(|i| tips[i].2.distance_sq(p) > BADGE_RADIUS * BADGE_RADIUS) {
+        if chips[0].contains(p) {
+            return Some(ViewAction::Home);
+        }
+        if show_turn && chips[1].contains(p) {
+            return Some(ViewAction::TurnAround);
+        }
+    }
+    tip.map(|i| ViewAction::Snap { axis: tips[i].0, direction: tips[i].1 })
+}
+
+fn touch_click(ui: &egui::Ui, compass: &Compass, target_at: impl Fn(Pos2) -> Option<ViewAction>) -> Option<ViewAction> {
+    let id = ui.scope_id().with("axis_view_press");
+    let (pressed, origin, down, clicked, hover, at) = ui.input(|i| {
+        let pointer = &i.pointer;
+        (
+            pointer.primary_pressed(),
+            pointer.press_origin(),
+            pointer.primary_down(),
+            pointer.primary_clicked(),
+            pointer.hover_pos(),
+            pointer.interact_pos(),
+        )
+    });
+    let mut target = ui.data(|d| d.get_temp::<ViewAction>(id));
+    if pressed {
+        target = compass.hover.filter(|p| compass.clip.contains(*p)).and_then(|p| target_at(origin.unwrap_or(p)));
+    }
+    if compass.orbiting || !ui.is_enabled() || ui.ctx().dragged_id().is_some() || ui.ctx().drag_stopped_id().is_some() {
+        target = None;
+    }
+    if down {
+        ui.data_mut(|d| {
+            d.remove::<ViewAction>(id);
+            if let Some(target) = target {
+                d.insert_temp(id, target);
+            }
+        });
+        return None;
+    }
+    ui.data_mut(|d| d.remove::<ViewAction>(id));
+    // A touch release can remove hover in the same frame. Accept it only for a press
+    // that began on this control and is still on the same target and layer.
+    let release =
+        compass.hover.or_else(|| at.filter(|p| hover.is_none() && compass.clip.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())));
+    target.filter(|action| clicked && release.and_then(target_at) == Some(*action))
+}
+
+fn axis_color(t: &Tokens, direction: [f64; 3]) -> egui::Color32 {
+    let [x, y, z] = t.axes();
+    if direction[0] != 0.0 {
+        x
+    } else if direction[1] != 0.0 {
+        y
+    } else {
+        z
+    }
+}
+
+fn signed_badge(painter: &egui::Painter, tip: &Tip, hovered: bool, t: &Tokens) {
+    let (name, direction, at, depth) = *tip;
+    let color = axis_color(t, direction);
+    let stroke = Stroke::new(if hovered || depth > 0.9999 { 2.0 } else { 1.2 }, color);
+    painter.circle(at, BADGE_RADIUS, if hovered { t.selected_bg } else { t.panel }, stroke);
+    let label = if name.starts_with('-') { name.to_uppercase() } else { format!("+{}", name.to_uppercase()) };
+    painter.text(at, egui::Align2::CENTER_CENTER, label, crate::type_face::bold(t.font_compass * 0.84), t.text);
 }
 
 /// Draw the compass; a tip or Home clicked this frame (a drag on it is [`orbit`]'s).
 pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
+    show_with_layout(ui, compass, crate::ribbon::TOUCH)
+}
+
+fn show_with_layout(ui: &mut egui::Ui, compass: &Compass, touch: bool) -> Option<ViewAction> {
     let t = Tokens::get();
     let c = compass.centre;
-    let tips = tips(&compass.axes, c);
-    let hover = compass.hover;
-    let hovered = if compass.orbiting { None } else { hover.and_then(|p| hit(&tips, p)) };
+    let tips = layout_tips(&compass.axes, c, touch);
+    let [home, turn] = chip_rects(c, touch);
+    let target_at = |p| touch_target(&tips, [home, turn], compass.turn_around_label.is_some(), p);
+    let hover = compass.hover.filter(|_| !compass.orbiting);
+    let touch_hover = touch.then(|| hover.and_then(target_at)).flatten();
+    let hovered = if touch {
+        match touch_hover {
+            Some(ViewAction::Snap { axis, .. }) => tips.iter().position(|tip| tip.0 == axis),
+            _ => None,
+        }
+    } else {
+        hover.and_then(|p| hit(&tips, p))
+    };
     let painter = ui.painter_at(compass.clip);
     let mut action = None;
     // The circle turns fully opaque under the pointer.
     let in_circle = hover.is_some_and(|p| p.distance(c) <= RADIUS);
     let fill = if in_circle || compass.orbiting { 1.0 } else { 0.35 };
     painter.circle(c, RADIUS, t.overlay.gamma_multiply(fill), Stroke::new(1.0, t.border.gamma_multiply(0.75)));
-    for (i, (name, d, at, depth)) in tips.iter().enumerate() {
-        if i == 3 {
-            // The origin dot sits behind the three front axes and over the three back ones.
-            painter.circle(c, 3.6, t.text.gamma_multiply(0.9), Stroke::new(1.4, t.panel));
+    if touch {
+        for &(_, direction, at, depth) in &tips {
+            let opacity = if depth < -0.01 { 0.45 } else { 1.0 };
+            painter.line_segment([c, at], Stroke::new(2.4, axis_color(&t, direction).gamma_multiply(opacity)));
         }
-        crate::icons::glyphs::axis_tip(&painter, c, name, *d, *at, *depth, hovered == Some(i), t);
+        painter.circle(c, 3.0, t.text, Stroke::new(1.0, t.panel));
+    }
+    for (i, (name, d, at, depth)) in tips.iter().enumerate() {
+        if !touch {
+            if i == 3 {
+                // The origin dot sits behind the three front axes and over the three back ones.
+                painter.circle(c, 3.6, t.text.gamma_multiply(0.9), Stroke::new(1.4, t.panel));
+            }
+            crate::icons::glyphs::axis_tip(&painter, c, name, *d, *at, *depth, hovered == Some(i), t);
+        }
         solidcraft_ui_registry::publish_handle(&format!("axis_view:{name}"), *at);
     }
     solidcraft_ui_registry::publish_count("axis_view_highlights", f64::from(u8::from(hovered.is_some())));
@@ -145,18 +311,19 @@ pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
                 &[("axis", &name.to_uppercase())],
             ));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if ui.input(|i| i.pointer.primary_clicked()) {
+        if !touch && ui.input(|i| i.pointer.primary_clicked()) {
             action = Some(ViewAction::Snap { axis: name, direction: *d });
         }
     }
-    let may_hover = hover.is_some() && !compass.orbiting;
-    let home = Rect::from_center_size(pos2(c.x - 37.0, c.y - 37.0), vec2(18.0, 18.0));
+    // A tip under the pointer wins over a chip whose (touch-sized) square reaches it.
+    let may_hover = hover.is_some() && !compass.orbiting && hovered.is_none();
     solidcraft_ui_registry::publish_target("axis_view:home", home);
-    let hr = ui.interact(home, ui.scope_id().with("axis_view_home"), Sense::click());
-    let home_hovered = may_hover && hr.hovered();
+    let chip_sense = if touch { Sense::hover() } else { Sense::click() };
+    let hr = ui.interact(home, ui.scope_id().with("axis_view_home"), chip_sense);
+    let home_hovered = if touch { touch_hover == Some(ViewAction::Home) } else { may_hover && hr.hovered() };
     // The home button sits in its own small round chip.
     painter.circle(home.center(), 12.0, t.overlay.gamma_multiply(if home_hovered { 0.9 } else { 0.5 }), Stroke::new(1.0, t.border));
-    crate::icons::paint_icon(&painter, home, "home", f32::from(t.icon.a()) / 255.0);
+    crate::icons::paint_icon(&painter, Rect::from_center_size(home.center(), vec2(18.0, 18.0)), "home", f32::from(t.icon.a()) / 255.0);
     // Cursors: a grabbing hand while orbiting, an open hand over the circle, a pointer on the home
     // chip (the axis ends keep their pointing hand).
     if home_hovered {
@@ -166,27 +333,34 @@ pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
     } else if in_circle && hovered.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
-    let hr = if may_hover { hr.backing_on_hover_text(&compass.home_label) } else { hr };
-    if hr.clicked() {
+    let home_tooltip = if touch { home_hovered } else { may_hover };
+    let hr = if home_tooltip { hr.backing_on_hover_text(&compass.home_label) } else { hr };
+    if !touch && hovered.is_none() && hr.clicked() {
         action = Some(ViewAction::Home);
     }
     if let Some(label) = &compass.turn_around_label {
-        let turn = Rect::from_center_size(pos2(c.x + 37.0, c.y - 37.0), vec2(18.0, 18.0));
         solidcraft_ui_registry::publish_target("axis_view:turn_around", turn);
-        let may_act = hover.is_some() && !compass.orbiting;
+        let may_act = if touch { touch_hover == Some(ViewAction::TurnAround) } else { may_hover };
         // Register the click target before movement and press can arrive together next frame.
-        let response = ui.interact(turn, ui.scope_id().with("axis_view_turn_around"), Sense::click());
+        let response = ui.interact(turn, ui.scope_id().with("axis_view_turn_around"), chip_sense);
         let hovered = may_act && response.hovered();
         painter.circle(turn.center(), 12.0, t.overlay.gamma_multiply(if hovered { 0.9 } else { 0.5 }), Stroke::new(1.0, t.border));
-        crate::icons::paint_icon(&painter, turn, "turn_around", f32::from(t.icon.a()) / 255.0);
+        crate::icons::paint_icon(&painter, Rect::from_center_size(turn.center(), vec2(18.0, 18.0)), "turn_around", f32::from(t.icon.a()) / 255.0);
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if may_act && response.backing_on_hover_text(label).clicked() {
+        if may_act && response.backing_on_hover_text(label).clicked() && !touch {
             action = Some(ViewAction::TurnAround);
         }
     }
-    action
+    if touch {
+        for (i, tip) in tips.iter().enumerate() {
+            signed_badge(&painter, tip, hovered == Some(i), &t);
+        }
+        touch_click(ui, compass, target_at)
+    } else {
+        action
+    }
 }
 
 /// Where a drag on a view navigator stands between frames: the pointer at the last step, and
@@ -266,7 +440,7 @@ pub fn orbit(ui: &egui::Ui, drag: &mut Drag, may_start: bool, starts_at: impl Fn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Event, RawInput};
+    use egui::{Event, RawInput, pos2};
 
     /// Looking at the front: X to the right, Z up, -Y toward the viewer.
     const FRONT: ViewAxes = ViewAxes { right: [1.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], back: [0.0, -1.0, 0.0] };
@@ -317,6 +491,81 @@ mod tests {
         assert_eq!(click(&ctx, pos2(163.0, 163.0)), Some(ViewAction::Home));
         assert_eq!(click(&ctx, pos2(237.0, 163.0)), Some(ViewAction::TurnAround));
         assert_eq!(click(&ctx, pos2(20.0, 20.0)), None, "outside the compass");
+    }
+
+    #[test]
+    fn touch_hit_uses_distance_before_depth() {
+        let (sin, cos) = (-25.0_f64).to_radians().sin_cos();
+        let axes = ViewAxes { right: [-sin, cos, 0.0], up: [0.0, 0.0, 1.0], back: [cos, sin, 0.0] };
+        let projected = layout_tips(&axes, Pos2::ZERO, false);
+        let y = projected.iter().position(|tip| tip.0 == "y").unwrap();
+        let x = projected.iter().position(|tip| tip.0 == "x").unwrap();
+        assert!(projected[x].3 > projected[y].3);
+        assert!(projected[x].2.distance(projected[y].2) < TOUCH_TIP_REACH);
+        assert_eq!(nearest_tip(&projected, projected[y].2, TOUCH_TIP_REACH), Some(y));
+        let tied = [("y", AXES[2].1, pos2(5.0, 0.0), 0.0), ("x", AXES[0].1, pos2(-5.0, 0.0), 1.0)];
+        assert_eq!(nearest_tip(&tied, Pos2::ZERO, TOUCH_TIP_REACH), Some(1));
+    }
+
+    #[test]
+    fn touch_badges_and_chips_have_distinct_targets_within_viewport_exclusion() {
+        let c = Pos2::ZERO;
+        let chips = chip_rects(c, true);
+        for outer in [Rect::from_center_size(c + vec2(0.0, 4.0), vec2(116.0, 116.0)), Rect::from_center_size(c, vec2(112.0, 112.0))] {
+            for chip in chips {
+                assert_eq!(chip.size(), vec2(44.0, 44.0));
+                assert!(outer.contains_rect(chip));
+            }
+        }
+        for face in [
+            FRONT,
+            ViewAxes { right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], back: [0.0, 0.0, 1.0] },
+            ViewAxes { right: [-1.0, 0.0, 0.0], up: [0.0, 0.0, -1.0], back: [0.0, -1.0, 0.0] },
+        ] {
+            let tips = layout_tips(&face, c, true);
+            for &(axis, direction, at, _) in &tips {
+                assert_eq!(touch_target(&tips, chips, true, at), Some(ViewAction::Snap { axis, direction }));
+            }
+            assert_eq!(touch_target(&tips, chips, true, chips[0].center()), Some(ViewAction::Home));
+            assert_eq!(touch_target(&tips, chips, true, chips[1].center()), Some(ViewAction::TurnAround));
+            assert_eq!(touch_target(&tips, chips, false, chips[1].center()), None);
+        }
+    }
+
+    #[test]
+    fn touch_axis_tap_survives_pointer_gone_but_an_orbit_does_not_snap() {
+        let ctx = crate::test_support::context();
+        let c = pos2(200.0, 200.0);
+        let tip = layout_tips(&FRONT, c, true).into_iter().find(|tip| tip.0 == "x").unwrap().2;
+        let frame = |events, hover, orbiting| {
+            let mut action = None;
+            crate::test_support::raw_frame(
+                &ctx,
+                RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))), events, focused: true, ..Default::default() },
+                |ui| {
+                    let compass = Compass {
+                        clip: ui.max_rect(),
+                        centre: c,
+                        axes: FRONT,
+                        hover,
+                        orbiting,
+                        snap_hint: false,
+                        home_label: "Home".into(),
+                        turn_around_label: None,
+                    };
+                    action = show_with_layout(ui, &compass, true);
+                },
+            );
+            action
+        };
+        frame(vec![Event::PointerMoved(tip)], Some(tip), false);
+        let mut release = crate::test_support::pointer(tip, false);
+        release.push(Event::PointerGone);
+        assert_eq!(frame(crate::test_support::pointer(tip, true), Some(tip), false), None);
+        assert_eq!(frame(release.clone(), None, false), Some(ViewAction::Snap { axis: "x", direction: AXES[0].1 }));
+        assert_eq!(frame(crate::test_support::pointer(tip, true), Some(tip), false), None);
+        assert_eq!(frame(vec![Event::PointerMoved(tip + vec2(20.0, 0.0))], None, true), None);
+        assert_eq!(frame(release, None, false), None);
     }
 
     #[test]
