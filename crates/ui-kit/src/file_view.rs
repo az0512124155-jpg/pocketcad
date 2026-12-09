@@ -219,8 +219,10 @@ impl FileView {
         let (rect, _) = ui.allocate_exact_size(vec2(dimension(ui.available_width()), TOUCH_BRAND_HEIGHT), Sense::hover());
         let mark = pos2(rect.left() + t.space_10 + t.space_12 + t.space_10, rect.center().y);
         crate::icons::glyphs::brand_mark_silhouette(ui.painter(), mark, t.space_24, t.accent);
+        // The mark is drawn at its real width (height × 366/392), so the name sits just after it.
+        let mark_right = mark.x + t.space_24 * (366.0 / 392.0) / 2.0;
         ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).text(
-            pos2(mark.x + t.space_24, mark.y),
+            pos2(mark_right + t.space_6, mark.y),
             egui::Align2::LEFT_CENTER,
             BRAND_NAME,
             crate::type_face::semibold(t.font_intro),

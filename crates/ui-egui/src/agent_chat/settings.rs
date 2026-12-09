@@ -1466,6 +1466,10 @@ fn agents_section(app: &mut SolveApp, ui: &mut egui::Ui) {
             });
         }
         ui.horizontal_wrapped(|ui| {
+            // Native Android cannot detect or add agents yet, so Add agent and Refresh would do nothing.
+            if cfg!(target_os = "android") {
+                return;
+            }
             let button = ui_kit::icon_label_button(ui, tr!("ui.ai_add_agent"), "plus", true, false);
             solidcraft_ui_registry::publish_handle("prefs:ai_add", button.rect.center());
             if button.clicked() {
