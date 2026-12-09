@@ -1686,7 +1686,7 @@ all_preferences! {
         timeline_under_browser: bool = false;
         timeline_collapsed: bool = false;
         browser_share: f32 = DEFAULT_BROWSER_SHARE;
-        timeline_left_browser_collapsed: bool = false;
+        timeline_left_browser_collapsed: bool = TABLET_DEFAULTS;
         browser_width: f32 = DEFAULT_BROWSER_WIDTH;
         render_inspector_side: String = "right".into();
         render_inspector_width: f32 = 305.0;
@@ -14914,6 +14914,58 @@ mod tests {
             lenient(&json!({"navigator_texture": "themed", "navigator_texture_migrated": true, "msaa": "lots"})).navigator_texture,
             NavigatorTexture::Themed
         );
+    }
+
+    /// The tablet Layout defaults are the defaults on tablet builds and SolidCraft's on desktop,
+    /// in both of the Browser's legacy placements (beside the timeline and on its own).
+    #[test]
+    fn tablet_layout_defaults_follow_the_build_in_both_browser_placements() {
+        let defaults = Prefs::default();
+        assert_eq!(defaults.history_play_button, !TABLET_DEFAULTS);
+        assert_eq!(defaults.ribbon_labels, !TABLET_DEFAULTS);
+        assert_eq!(defaults.browser_collapsed, TABLET_DEFAULTS);
+        assert_eq!(defaults.timeline_left_browser_collapsed, TABLET_DEFAULTS);
+    }
+
+    /// Tablet defaults fill only absent values: a stored History Play, Ribbon Labels or legacy
+    /// Browser value is the person's and stays, whatever it is, on the strict read, on the read
+    /// that drops a value it doesn't understand, and through the production load path. Absent
+    /// values take this build's defaults (the tablet ones on tablet builds, SolidCraft's on
+    /// desktop), in both legacy Browser placements.
+    #[test]
+    fn tablet_defaults_fill_only_absent_values_and_keep_stored_ones() {
+        let absent = lenient(&json!({}));
+        assert_eq!(absent.history_play_button, !TABLET_DEFAULTS);
+        assert_eq!(absent.ribbon_labels, !TABLET_DEFAULTS);
+        assert_eq!(absent.browser_collapsed, TABLET_DEFAULTS);
+        assert_eq!(absent.timeline_left_browser_collapsed, TABLET_DEFAULTS);
+
+        for stored in [
+            json!({"history_play_button": true, "ribbon_labels": true, "browser_collapsed": false, "timeline_left_browser_collapsed": false}),
+            json!({"history_play_button": false, "ribbon_labels": false, "browser_collapsed": true, "timeline_left_browser_collapsed": true}),
+        ] {
+            let mut broken = stored.clone();
+            broken.as_object_mut().unwrap().insert("msaa".into(), json!("lots"));
+            for saved in [stored.clone(), broken] {
+                let p = lenient(&saved);
+                assert_eq!(p.history_play_button, stored["history_play_button"].as_bool().unwrap(), "{saved}");
+                assert_eq!(p.ribbon_labels, stored["ribbon_labels"].as_bool().unwrap(), "{saved}");
+                assert_eq!(p.browser_collapsed, stored["browser_collapsed"].as_bool().unwrap(), "{saved}");
+                assert_eq!(p.timeline_left_browser_collapsed, stored["timeline_left_browser_collapsed"].as_bool().unwrap(), "{saved}");
+            }
+        }
+
+        // The production load path, with values opposite to this build's defaults.
+        let (play, labels, folded) = if TABLET_DEFAULTS { (true, true, false) } else { (false, false, true) };
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.load_prefs(
+            &json!({"preferences": {"history_play_button": play, "ribbon_labels": labels, "browser_collapsed": folded, "timeline_left_browser_collapsed": folded}})
+                .to_string(),
+        );
+        assert_eq!(app.preferences.history_play_button, play);
+        assert_eq!(app.preferences.ribbon_labels, labels);
+        assert_eq!(app.preferences.browser_collapsed, folded);
+        assert_eq!(app.preferences.timeline_left_browser_collapsed, folded);
     }
 
     #[test]

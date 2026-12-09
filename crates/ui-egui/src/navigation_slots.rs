@@ -100,28 +100,34 @@ pub(crate) const CATALOGUE: &[Slot] = &[
     slot!("separator", Separator, "", None),
 ];
 
+/// The stock bar before the selection menu existed: an explicit copy of it is the old default,
+/// never a bar the person composed.
+const OLD_BAR: &[&str] = &["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "visual_style", "display"];
+/// The stock desktop bar: the old one with the selection menu in its place.
+const DESKTOP_BAR: &[&str] =
+    &["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"];
+/// The stock tablet bar: fingers already orbit, pan and pinch-zoom, so no Orbit, Pan or Zoom
+/// slots; they stay in the bar's Customize.
+const TABLET_BAR: &[&str] = &["fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"];
+
 /// SolidCraft's bar: its slots, the bar a new preferences file holds, the menus that show their
 /// value until the user chooses (the selection mode, the render mode once it is a slot, and the
 /// sheet zoom), the View menu, which only ever shows its icon, and Isolate, which stands out while
 /// the rest of the model is hidden.
 static HOST: Catalogue = Catalogue {
     slots: CATALOGUE,
-    // PocketCAD tablet builds: fingers already orbit, pan and pinch-zoom, so the bar starts with
-    // view resets and the three menus; Orbit, Pan, Zoom and the rest stay in the bar's Customize.
-    default_bar: if crate::prefs::TABLET_DEFAULTS {
-        &["fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"]
-    } else {
-        &["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "selection_mode", "visual_style", "display"]
-    },
+    default_bar: if crate::prefs::TABLET_DEFAULTS { TABLET_BAR } else { DESKTOP_BAR },
     // Tablet builds show the selection mode by its icon alone ("Show value" in Customize brings the text back).
     value_menus: if crate::prefs::TABLET_DEFAULTS { &["render_mode", "sheet_zoom"] } else { &["selection_mode", "render_mode", "sheet_zoom"] },
     icon_menus: &["display"],
     strong: &["isolate"],
 };
 
-/// Add the selection menu only to the stock layout shipped before it existed.
+/// Add the selection menu only to the stock layout shipped before it existed. The saved slots
+/// stay otherwise untouched — its Orbit, Pan and Zoom slots remain on every build, and its edge
+/// and slot options are the person's as saved. The short tablet bar ([`TABLET_BAR`]) is only the
+/// fresh/reset default above, never a replacement for a saved bar.
 pub(super) fn upgrade_legacy_bar(bar: &mut crate::navigation_bar::NavigationBar) {
-    const OLD_BAR: &[&str] = &["orbit", "pan", "zoom", "separator", "fit", "look_at", "home", "separator", "visual_style", "display"];
     if bar.slots == OLD_BAR {
         bar.slots.insert(8, "selection_mode".to_owned());
     }
