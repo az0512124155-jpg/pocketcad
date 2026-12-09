@@ -285,10 +285,13 @@ pub fn show<S: Host>(ctx: &egui::Context, host: &mut S, pages: &[Page<S>], optio
     settings_search::set_key_sink_prev(ctx, sink);
     let pending = apply_pending(host);
     let labels = &options.labels;
+    // Tablet builds: every row, control and page entry in this window is a fingertip tall.
+    let touch = crate::ribbon::TOUCH.then(|| solidcraft_theme::scoped_panel_tokens(touch_tokens(Tokens::get())));
     let t = Tokens::get();
     let window = crate::Window::new(options.id, labels.icon, labels.title)
         .cards(10.0 / 3.0)
-        .page_rows(24.0)
+        // About the same window height on a tablet, in its taller rows.
+        .page_rows(if crate::ribbon::TOUCH { 16.0 } else { 24.0 })
         .page_header_in_titlebar()
         .page_padding(egui::Margin {
             left: (t.space_24 - t.space_2) as i8,
@@ -329,6 +332,8 @@ pub fn show<S: Host>(ctx: &egui::Context, host: &mut S, pages: &[Page<S>], optio
         solidcraft_ui_registry::publish_target(&format!("{}:defaults", options.prefix), button.rect);
         defaults = button.clicked();
     });
+    // Only the drawing is touch-sized: what the buttons apply reads the real tokens.
+    drop(touch);
     if let Some(rect) = solidcraft_ui_registry::rect_of("dialog:page_body") {
         solidcraft_ui_registry::publish_rect(&format!("{}:page_body", options.prefix), rect);
     }
@@ -363,6 +368,14 @@ pub fn show<S: Host>(ctx: &egui::Context, host: &mut S, pages: &[Page<S>], optio
     }
     button
 }
+
+/// The window's tokens on a tablet: controls, and so the rows built on them, at least 44 pt tall.
+fn touch_tokens(tokens: Tokens) -> Tokens {
+    Tokens { control_height: tokens.control_height.max(TOUCH_CONTROL), ..tokens }
+}
+
+/// A fingertip target (Apple's 44 pt; close to Android's 48 dp at the scale egui runs at).
+const TOUCH_CONTROL: f32 = 44.0;
 
 /// A page's place in the list, as search results name it: "Group > Page".
 fn page_path<S>(pages: &[Page<S>], index: usize) -> String {

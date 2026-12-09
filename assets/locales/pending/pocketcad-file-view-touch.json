@@ -1,11 +1,14 @@
 {
   "en": {
+    "home.actions_touch": "Create or open",
     "home.open_hint_touch": "A .sc design"
   },
   "de": {
+    "home.actions_touch": "Erstellen oder öffnen",
     "home.open_hint_touch": "Ein .sc-Entwurf"
   },
   "he": {
+    "home.actions_touch": "יצירה או פתיחה",
     "home.open_hint_touch": "תכן .sc"
   }
 }
