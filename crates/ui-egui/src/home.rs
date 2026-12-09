@@ -1030,7 +1030,8 @@ fn start_body(app: &SolveApp, touch: bool) -> start_page::Start<'_, FileAction> 
         .collect();
     start_page::Start {
         banner,
-        actions_title: app.tr_label("New").into(),
+        // The tiles open and import too: on a tablet the heading says so.
+        actions_title: if touch { tr!(app, "home.actions_touch").into() } else { app.tr_label("New").into() },
         actions: start_page::Tiles { grid: "home_new", tiles },
         recent_title: tr!(app, "home.recent").into(),
         recent_empty: tr!(app, "home.recent_empty").into(),

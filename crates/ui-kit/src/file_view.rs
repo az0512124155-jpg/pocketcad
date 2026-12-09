@@ -92,6 +92,12 @@ pub struct FileView;
 /// PocketCAD is tablet-first: the rail's rows are at least a fingertip tall (44 pt, Apple's and
 /// close to Android's 48 dp minimum at the scale egui runs at on tablets).
 pub(crate) const TOUCH_ROW: f32 = 44.0;
+/// On tablet builds a recent design is a large, picture-led row a finger hits easily.
+const TOUCH_RECENT_ROW: f32 = 72.0;
+/// The rail's header on tablet builds: the app's mark and name, so the page reads as the app's own.
+const TOUCH_BRAND_HEIGHT: f32 = 56.0;
+/// A product name, not translated (as in the app bar).
+const BRAND_NAME: &str = "PocketCAD";
 
 impl FileView {
     pub fn page<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
@@ -199,8 +205,32 @@ impl FileView {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(rect));
             ui.painter().rect_filled(rect, 0, Tokens::get().file_rail);
+            if crate::ribbon::TOUCH {
+                Self::brand_header(ui);
+            }
             Self::navigation(ui, add).inner
         })
+    }
+
+    /// The PocketCAD mark and name on the rail's top, above the back row.
+    fn brand_header(ui: &mut Ui) {
+        let t = Tokens::get();
+        let (rect, _) = ui.allocate_exact_size(vec2(dimension(ui.available_width()), TOUCH_BRAND_HEIGHT), Sense::hover());
+        let mark = pos2(rect.left() + t.space_10 + t.space_12 + t.space_10, rect.center().y);
+        crate::icons::glyphs::brand_mark_silhouette(ui.painter(), mark, t.space_24, t.accent);
+        ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).text(
+            pos2(mark.x + t.space_24, mark.y),
+            egui::Align2::LEFT_CENTER,
+            BRAND_NAME,
+            crate::type_face::semibold(t.font_intro),
+            t.file_rail_ink,
+        );
+        t.secondary_hline(
+            ui.painter(),
+            (rect.left() + t.space_12 + t.space_10)..=(rect.right() - t.space_12 - t.space_10).max(rect.left() + t.space_12 + t.space_10),
+            rect.bottom(),
+            t.file_rail_ink.gamma_multiply(0.15),
+        );
     }
 
     pub fn navigation<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
@@ -334,7 +364,8 @@ impl FileView {
 
     pub fn recent_row(ui: &mut Ui, id: &str, row: RecentRow<'_>) -> Response {
         let t = Tokens::get();
-        let (rect, response) = allocate(ui, id, ui.available_width(), t.file_recent_height, row.title);
+        let height = if crate::ribbon::TOUCH { t.file_recent_height.max(TOUCH_RECENT_ROW) } else { t.file_recent_height };
+        let (rect, response) = allocate(ui, id, ui.available_width(), height, row.title);
         if response.hovered() || response.has_focus() {
             ui.painter().rect_filled(rect, t.radius_lg, t.hover);
         }
@@ -349,7 +380,9 @@ impl FileView {
             ui.ctx().data_mut(|data| data.insert_temp(key, index.saturating_add(1)));
         }
         let inner = rect.shrink2(vec2(t.space_14, t.space_8));
-        let preview = Rect::from_min_size(inner.min, vec2(t.space_24 * 2.0, inner.height()).min(inner.size()));
+        // On a tablet the picture leads the row (4:3), so a design is found by its look.
+        let preview_width = if crate::ribbon::TOUCH { inner.height() * 4.0 / 3.0 } else { t.space_24 * 2.0 };
+        let preview = Rect::from_min_size(inner.min, vec2(preview_width, inner.height()).min(inner.size()));
         let lit = response.hovered() || response.has_focus();
         crate::file_preview(ui, response.id.with("preview"), preview, row.thumbnail, lit, 1.0);
         if row.thumbnail.is_none() {
