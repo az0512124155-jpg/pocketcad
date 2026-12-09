@@ -460,7 +460,10 @@ impl Strip<'_, '_> {
         let ui = &mut *self.ui;
         let chip_id = ui.scope_id().with(("feat", step.id));
         let sense = if self.bar.reorder { Sense::click_and_drag() } else { Sense::click() };
-        let resp = ui.interact(br, chip_id, sense);
+        // On tablets a step takes taps over the strip's whole height, not just its 28-point chip;
+        // the gaps beside it stay the marker's.
+        let hit = if crate::ribbon::TOUCH { br.expand2(vec2(0.0, 6.0)) } else { br };
+        let resp = ui.interact(hit, chip_id, sense);
         if resp.hovered() {
             self.hovered = Some(step.id);
         }

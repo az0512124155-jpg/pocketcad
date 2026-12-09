@@ -4,8 +4,9 @@ use crate::icons;
 use egui::{Painter, Rect, Stroke, pos2, vec2};
 use solidcraft_theme::{TabAccent, Tokens};
 
-/// Browser and named history rows use the same density.
-pub const TREE_ROW_HEIGHT: f32 = 26.0;
+/// Browser and named history rows use the same density: a fingertip's 44 points on tablet builds
+/// ([`crate::ribbon::TOUCH`]), SolidCraft's 26 elsewhere.
+pub const TREE_ROW_HEIGHT: f32 = if crate::ribbon::TOUCH { 44.0 } else { 26.0 };
 
 /// Shared bottom-strip title: History's typography, centred baseline and trailing gap.
 pub struct StripHeading(std::sync::Arc<egui::Galley>);
