@@ -1,6 +1,7 @@
 <resources>
-    <!-- Full screen: the app draws edge to edge, so nothing covers its top bar. -->
-    <style name="NativeTheme" parent="android:style/Theme.Material.Light.NoActionBar.Fullscreen">
+    <!-- The native renderer needs the system to fit its surface around bars, cutouts and the IME. -->
+    <style name="NativeTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#f3f4f6</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
     </style>
 </resources>

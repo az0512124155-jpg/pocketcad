@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId 'app.pocketcad.native'
-        // 29 (Android 10): the native library uses ELF thread-local storage; older bionic has 128 pthread keys and the app needs more.
+        // Android 10 introduced support for ELF thread-local storage. Match cargo-ndk --platform.
         minSdk 29
         targetSdk 35
         versionCode 1
@@ -23,4 +23,22 @@ android {
             useLegacyPackaging true
         }
     }
+}
+
+// A package with no native library can install but NativeActivity cannot start it.
+def verifyNativeLibrary = tasks.register('verifyNativeLibrary') {
+    doLast {
+        def supportedAbis = ['arm64-v8a', 'x86_64']
+        def hasNativeLibrary = supportedAbis.any { abi ->
+            def library = file('src/main/jniLibs/' + abi + '/libpocketcad_android.so')
+            library.isFile() && library.length() > 0
+        }
+        if (!hasNativeLibrary) {
+            throw new GradleException('Missing libpocketcad_android.so for arm64-v8a or x86_64 in src/main/jniLibs')
+        }
+    }
+}
+
+tasks.named('preBuild') {
+    dependsOn verifyNativeLibrary
 }

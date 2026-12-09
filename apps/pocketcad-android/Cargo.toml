@@ -19,6 +19,9 @@ unsafe_code = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The kernel and formats the web app ships; no usage statistics (nothing is sent to SolidCraft).

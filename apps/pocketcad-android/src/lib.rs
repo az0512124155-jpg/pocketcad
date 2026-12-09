@@ -1,11 +1,15 @@
 //! PocketCAD as a native Android app, without a WebView.
 //!
-//! Android's NativeActivity (`android/native`) loads this library and calls [`android_main`],
+//! Android's NativeActivity (`android-native`) loads this library and calls [`android_main`],
 //! which runs eframe (winit + wgpu on Vulkan, else OpenGL ES) with the same `SolveApp` the desktop
 //! and browser apps use: the engine, sketches, history and import/export are SolidCraft's.
 //!
 //! On other targets the crate is empty, so `cargo check --workspace` keeps working there.
 #![cfg(target_os = "android")]
+
+mod save_path;
+
+use std::path::PathBuf;
 
 use eframe::egui;
 use solidcraft_engine::Session;
@@ -26,8 +30,9 @@ fn android_main(app: AndroidApp) {
     solidcraft_ui_egui::navigation_slots::install();
     // Settings live in the app's private folder; saved designs and exports in its own folder on
     // the shared storage (Android/data/<package>/files/PocketCAD), which a computer sees over USB.
-    let data = app.internal_data_path();
-    let files = app.external_data_path().or_else(|| data.clone()).map(|d| d.join("PocketCAD"));
+    let data = app.internal_data_path().filter(|path| path.is_absolute());
+    let files =
+        app.external_data_path().into_iter().chain(data.clone()).filter(|path| path.is_absolute()).map(|path| path.join("PocketCAD")).collect();
     let mut options = eframe::NativeOptions { android_app: Some(app), depth_buffer: 0, ..Default::default() };
     options.persistence_path = data.map(|d| d.join("app.ron"));
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
@@ -46,21 +51,20 @@ struct Pocket {
 }
 
 impl Pocket {
-    fn new(cc: &eframe::CreationContext<'_>, files: Option<std::path::PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         solidcraft_ui_egui::install_logic_input_guard(&cc.egui_ctx);
         solidcraft_ui_egui::fonts::setup_fonts(&cc.egui_ctx);
         let mut services = Services::default();
         // No file dialog on Android yet (task E): Save and Export write into the app's folder.
-        if let Some(dir) = files {
+        if !files.is_empty() {
             services.pick_save = Some(Box::new(move |name: &str, _exts: &[&str]| -> FilePickerFuture {
-                let path = match std::fs::create_dir_all(&dir) {
-                    Ok(()) => Some(dir.join(name).to_string_lossy().into_owned()),
-                    Err(e) => {
-                        log::error!("PocketCAD: cannot make {}: {e}", dir.display());
-                        None
+                for dir in &files {
+                    match save_path::choose(dir, name) {
+                        Ok(path) => return Box::pin(std::future::ready(Some(path))),
+                        Err(e) => log::error!("PocketCAD: cannot choose a save path in {}: {e}", dir.display()),
                     }
-                };
-                Box::pin(std::future::ready(path))
+                }
+                Box::pin(std::future::ready(None))
             }));
         }
         let mut app = SolveApp::new(Session::default(), services);
@@ -95,7 +99,8 @@ impl eframe::App for Pocket {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
     }
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        cancel_touch_pointer(ctx, raw);
         self.app.raw_input_hook(raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -105,4 +110,21 @@ impl eframe::App for Pocket {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(solidcraft_ui_egui::prefs::STORAGE_KEY, self.app.prefs());
     }
+}
+
+/// egui-winit translates a cancelled primary touch into PointerGone, which leaves the
+/// primary button pressed. Clear it without synthesizing a release that could click a tool.
+fn cancel_touch_pointer(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let Some(cancel) = raw
+        .events
+        .windows(2)
+        .rposition(|events| matches!(events, [egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }, egui::Event::PointerGone]))
+    else {
+        return;
+    };
+    ctx.input_mut(|input| input.pointer = egui::PointerState::default());
+    // Keep touch events for navigation and preserve any fresh pointer press after cancellation.
+    let after_cancel = raw.events.split_off(cancel + 1);
+    raw.events.retain(|event| !matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }));
+    raw.events.extend(after_cancel);
 }

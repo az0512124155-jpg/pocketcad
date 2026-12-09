@@ -6,10 +6,12 @@
         android:icon="@mipmap/ic_launcher"
         android:label="PocketCAD"
         android:theme="@style/NativeTheme">
+        <!-- Keep the live design during rotation, window resizing, or keyboard attachment. -->
         <activity
             android:name="android.app.NativeActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|density|uiMode"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.lib_name" android:value="pocketcad_android" />
             <intent-filter>
