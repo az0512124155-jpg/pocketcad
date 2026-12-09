@@ -8,6 +8,14 @@
 //!
 //! The pad's keys reach the field as the keys they stand for, next frame, so every field edits
 //! as if they were typed. The sketch dimension box draws its own pad (`dim_view`).
+//!
+//! A hardware keyboard attached to the tablet takes over from the hand: a pressed physical key
+//! (a platform key event, never a synthetic pad or script event) ends hand mode until the next
+//! finger or pen press, so its typing reaches the focused field with no pad or tap needed first.
+//! On Android and iOS, where asking for the input method is what raises the soft keyboard, the
+//! field then asks for none while the hardware keyboard is in use: the soft keyboard stays down
+//! and the keys still arrive. Everywhere else the input method stays as it was, so composition
+//! (for example Japanese) is untouched there.
 
 use egui::{Event, Key, Modifiers, Pos2, Rect, vec2};
 
@@ -27,6 +35,9 @@ struct State {
     keyboard: Option<egui::Id>,
     /// egui's focus rule from before the pad showed: a tap on the pad keeps the field's keyboard.
     surrender_before: Option<egui::SurrenderFocusOn>,
+    /// A physical key was pressed after the last finger or pen press: a hardware keyboard is
+    /// in use, so hand mode (pad, tap-to-type, no system keyboard) stands down.
+    hardware: bool,
 }
 
 fn state_id() -> egui::Id {
@@ -43,7 +54,18 @@ pub(crate) fn allow(ctx: &egui::Context, id: egui::Id) {
 /// field that hasn't been tapped, while the app is used with a finger or a pen.
 pub(crate) fn hold(app: &mut SolveApp, ctx: &egui::Context) {
     let mut s = ctx.data(|data| data.get_temp::<State>(state_id())).unwrap_or_default();
-    let by_hand = matches!(app.pointers.latest(), Some((Source::Touch | Source::Pen, _)));
+    // A hardware keyboard's press carries a physical key; the pad's own synthetic keys and
+    // scripted input do not, so they never end hand mode. The hand takes it back on its next
+    // press. Raw events, as the cells' own commits read them: widgets may have consumed the
+    // press from `events` by the time this runs after layout.
+    if ctx.input(|i| i.raw.events.iter().any(|event| matches!(event, Event::Key { pressed: true, physical_key: Some(_), .. }))) {
+        s.hardware = true;
+    }
+    let hand = matches!(app.pointers.latest(), Some((Source::Touch | Source::Pen, _)));
+    if hand && ctx.input(|i| i.pointer.any_pressed()) {
+        s.hardware = false;
+    }
+    let by_hand = hand && !s.hardware;
     let focused = ctx.memory(|memory| memory.focused());
     s.tapped = s.tapped.filter(|id| Some(*id) == focused);
     s.keyboard = s.keyboard.filter(|id| Some(*id) == focused);
@@ -88,6 +110,13 @@ pub(crate) fn hold(app: &mut SolveApp, ctx: &egui::Context) {
         && !field.contains(p)
     {
         ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
+    // On Android/iOS the IME output is what raises the soft keyboard: while a hardware keyboard
+    // is in use it stays down, though its keys still reach the focused field, and a finger or
+    // pen press above hands back to hand mode. Other platforms keep their input method, which
+    // composition needs there.
+    if s.hardware && matches!(ctx.os(), egui::os::OperatingSystem::Android | egui::os::OperatingSystem::IOS) {
+        ctx.output_mut(|o| o.ime = None);
     }
     ctx.data_mut(|data| data.insert_temp(state_id(), s));
 }
@@ -195,5 +224,55 @@ mod tests {
         h.frames(2);
         assert!(h.output.ime.is_some() && pad_key("8").is_none(), "Keyboard: the system keyboard instead of the pad");
         assert_eq!(distance(&h).as_deref(), Some("12"), "the field kept its value and the keyboard");
+    }
+
+    /// After a finger, a hardware keyboard's physical key press ends hand mode: no pad, and
+    /// its keys reach the focused field with no tap first. Off Android/iOS the field asks for
+    /// the input method as before (composition keeps it there); on Android it asks for none
+    /// while the hardware keyboard is in use, so no soft keyboard rises over the field. The
+    /// pad's own synthetic keys carry no physical key, so they never end hand mode. A later
+    /// finger press on the field brings the pad back.
+    #[test]
+    fn a_hardware_key_press_ends_hand_mode_until_the_next_finger_press() {
+        crate::dim_view::cancel();
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+        h.app.run("sketch.rectangle.two_point", json!({"p0":[0,0],"p1":[50,30]})).unwrap();
+        h.app.run("sketch.finish", json!({})).unwrap();
+        h.call("ui.prefs", json!({"value_boxes_in_view": false}));
+        h.call("ui.view", json!({"view":"top"}));
+        h.call("ui.view", json!({"view":"fit"}));
+        h.step(&json!({"start":"solid.extrude"})).unwrap();
+        h.frames(8);
+        if h.app.dialog.as_ref().is_some_and(|d| d.items().is_empty()) {
+            h.step(&json!({"click": {"world": [15, 10, 0]}})).unwrap();
+        }
+        finger(&mut h);
+        h.frames(2);
+        crate::test_support::click(&mut h, "dialog:Distance");
+        h.frames(2);
+        assert!(h.output.ime.is_none() && pad_key("8").is_some(), "a finger: the pad, still no system keyboard");
+        // A hardware keyboard press: a key event with a physical key, as the platform sends.
+        let key = |pressed: bool| egui::Event::Key {
+            key: egui::Key::Num9,
+            physical_key: Some(egui::Key::Num9),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.ctx.set_os(egui::os::OperatingSystem::Nix);
+        h.frame_with_input(vec![key(true), key(false), egui::Event::Text("9".to_owned())], PointerFrame::default());
+        h.frames(2);
+        assert!(h.output.ime.is_some() && pad_key("8").is_none(), "a hardware key off Android/iOS: the input method as before, no pad");
+        assert!(distance(&h).is_some_and(|d| d != "12"), "the hardware key still typed into the field: {:?}", distance(&h));
+        // On Android the same hardware use asks for no input method: no soft keyboard rises.
+        h.ctx.set_os(egui::os::OperatingSystem::Android);
+        h.frames(2);
+        assert!(h.output.ime.is_none() && pad_key("8").is_none(), "a hardware keyboard on Android: no soft keyboard, no pad");
+        // The hand takes over again on its next press in the field.
+        crate::test_support::click(&mut h, "dialog:Distance");
+        h.frames(2);
+        assert!(h.output.ime.is_none() && pad_key("8").is_some(), "a finger again: the pad back, no system keyboard");
     }
 }
