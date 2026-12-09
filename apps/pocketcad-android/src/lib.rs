@@ -7,10 +7,17 @@
 //! On other targets the crate is empty, so `cargo check --workspace` keeps working there.
 #![cfg(target_os = "android")]
 
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
 use eframe::egui;
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{FilePickerFuture, Services, SolveApp};
 use winit::platform::android::activity::AndroidApp;
+
+mod save_name;
+mod touch;
 
 /// The 3D view's depth buffer, as the browser app has it (`apps/solidcraft-web`).
 const DEPTH_BITS: u8 = 32;
@@ -27,7 +34,8 @@ fn android_main(app: AndroidApp) {
     // Settings live in the app's private folder; saved designs and exports in its own folder on
     // the shared storage (Android/data/<package>/files/PocketCAD), which a computer sees over USB.
     let data = app.internal_data_path();
-    let files = app.external_data_path().or_else(|| data.clone()).map(|d| d.join("PocketCAD"));
+    let external = app.external_data_path();
+    let files = external.iter().chain(data.iter().filter(|path| Some(*path) != external.as_ref())).map(|path| path.join("PocketCAD")).collect();
     let mut options = eframe::NativeOptions { android_app: Some(app), depth_buffer: 0, ..Default::default() };
     options.persistence_path = data.map(|d| d.join("app.ron"));
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
@@ -43,26 +51,34 @@ fn android_main(app: AndroidApp) {
 
 struct Pocket {
     app: SolveApp,
+    save_error: Rc<RefCell<Option<String>>>,
+    /// The focused field for which the user has opened the soft keyboard.
+    keyboard_field: Option<egui::Id>,
 }
 
 impl Pocket {
-    fn new(cc: &eframe::CreationContext<'_>, files: Option<std::path::PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         solidcraft_ui_egui::install_logic_input_guard(&cc.egui_ctx);
         solidcraft_ui_egui::fonts::setup_fonts(&cc.egui_ctx);
         let mut services = Services::default();
         // No file dialog on Android yet (task E): Save and Export write into the app's folder.
-        if let Some(dir) = files {
-            services.pick_save = Some(Box::new(move |name: &str, _exts: &[&str]| -> FilePickerFuture {
-                let path = match std::fs::create_dir_all(&dir) {
-                    Ok(()) => Some(dir.join(name).to_string_lossy().into_owned()),
-                    Err(e) => {
-                        log::error!("PocketCAD: cannot make {}: {e}", dir.display());
-                        None
-                    }
-                };
-                Box::pin(std::future::ready(path))
-            }));
-        }
+        let save_error = Rc::new(RefCell::new(None));
+        let picker_error = Rc::clone(&save_error);
+        let ctx = cc.egui_ctx.clone();
+        services.pick_save = Some(Box::new(move |name: &str, exts: &[&str]| -> FilePickerFuture {
+            // The SDF folder picker is the only save action with no extension filter.
+            let path = match save_name::choose(&files, name, exts.is_empty()) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    let message = format!("Cannot save: {error}");
+                    log::error!("PocketCAD: {message}");
+                    *picker_error.borrow_mut() = Some(message);
+                    ctx.request_repaint();
+                    None
+                }
+            };
+            Box::pin(std::future::ready(path))
+        }));
         let mut app = SolveApp::new(Session::default(), services);
         if let Some(prefs) = cc.storage.and_then(|s| solidcraft_ui_egui::prefs::stored(|k| s.get_string(k))) {
             app.load_prefs(&prefs);
@@ -73,7 +89,7 @@ impl Pocket {
         }
         // The empty design takes Units of new designs, as in the other apps.
         solidcraft_ui_egui::prefs::apply_new_design(&mut app);
-        Self { app }
+        Self { app, save_error, keyboard_field: None }
     }
 }
 
@@ -94,13 +110,22 @@ fn install_viewport(app: &mut SolveApp, rs: &eframe::egui_wgpu::RenderState) {
 impl eframe::App for Pocket {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
+        if let Some(error) = self.save_error.borrow_mut().take() {
+            self.app.set_status(error, true);
+        }
     }
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        touch::cancel_pointer(ctx, raw);
         self.app.raw_input_hook(raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui);
         self.app.retain_view_pictures(frame.wgpu_render_state());
+        // A field that takes focus by itself (a dimension while sketching, Extrude's distance, a
+        // fillet radius) would raise the soft keyboard over half the screen and the next tap would
+        // land on it; it shows only once the person taps the field. Typing on a hardware keyboard
+        // still reaches the field: egui gets key events whether or not the IME is allowed.
+        touch::gate_keyboard(ui.ctx(), &mut self.keyboard_field);
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(solidcraft_ui_egui::prefs::STORAGE_KEY, self.app.prefs());
