@@ -771,6 +771,8 @@ enum FileAction {
     ViewDxf,
     Properties,
     Settings,
+    /// Settings on the Assistant page.
+    Assistant,
     Shortcuts,
     Crashes,
     About,
@@ -927,7 +929,7 @@ fn rail(app: &SolveApp, touch: bool) -> Vec<start_page::RailItem<'_, FileAction>
         format!("{} ({})", app.tr_label("Recover"), app.recoverable.len()).into()
     };
     let export = design || (crate::drawing_workspace::active(app) && app.session.open_drawing.is_some());
-    let nav: [(&str, start_page::Label<'_>, String, Option<Section>, bool, FileAction); 12] = [
+    let nav: [(&str, start_page::Label<'_>, String, Option<Section>, bool, FileAction); 13] = [
         ("home:start", app.tr_label("Start").into(), String::new(), Some(Section::Start), true, FileAction::Section(Section::Start)),
         ("home:new", app.tr_label("New").into(), format!("{primary}N"), None, true, FileAction::New("preferred")),
         ("home:open", tr!(app, "ui.open").into(), format!("{primary}O"), None, true, FileAction::Open),
@@ -936,6 +938,7 @@ fn rail(app: &SolveApp, touch: bool) -> Vec<start_page::RailItem<'_, FileAction>
         ("home:save_as", tr!(app, "ui.save_as").into(), format!("{primary}{shift}S"), None, design, FileAction::SaveAs),
         ("home:export", tr!(app, "home.export").into(), String::new(), Some(Section::Export), export, FileAction::Section(Section::Export)),
         ("home:properties", tr!(app, "home.properties").into(), String::new(), None, design, FileAction::Properties),
+        ("home:assistant", tr!(app, "prefs.assistant").into(), String::new(), None, app.preferences.ai_features, FileAction::Assistant),
         ("home:settings", tr!(app, "home.settings").into(), format!("{primary},"), None, true, FileAction::Settings),
         ("home:shortcuts", tr!(app, "home.shortcuts").into(), String::new(), None, true, FileAction::Shortcuts),
         ("home:crashes", tr!(app, "home.crashes").into(), String::new(), None, true, FileAction::Crashes),
@@ -946,7 +949,16 @@ fn rail(app: &SolveApp, touch: bool) -> Vec<start_page::RailItem<'_, FileAction>
         if index == 4 || index == 8 {
             rail.push(start_page::RailItem::Separator);
         }
-        if touch && matches!(chosen, FileAction::Shortcuts | FileAction::Crashes) {
+        // A tablet has no keyboard shortcuts or crash reports, and the design entries (Save, Save As,
+        // Export, Properties) are left out when no design is open, not greyed out.
+        let no_design = match index {
+            4 | 5 | 7 => !design,
+            6 => !export,
+            _ => false,
+        };
+        if (touch && (matches!(chosen, FileAction::Shortcuts | FileAction::Crashes) || no_design))
+            || (matches!(chosen, FileAction::Assistant) && !enabled)
+        {
             continue;
         }
         rail.push(start_page::RailItem::Entry(start_page::RailEntry {
@@ -1297,6 +1309,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, action: FileAction) {
             app.start("document.metadata");
         }
         FileAction::Settings => crate::prefs::open_at(app, 0),
+        FileAction::Assistant => crate::prefs::open_at(app, crate::prefs::PAGE_ASSISTANT),
         FileAction::Shortcuts => {
             app.keymap.open = true;
         }
@@ -2231,10 +2244,11 @@ mod tests {
             h.ctx.set_os(os);
             h.app.home.show(0);
             h.frames(3);
-            for id in ["home:start", "home:new", "home:open", "home:recover", "home:save", "home:export", "home:settings", "home:about"] {
+            for id in ["home:start", "home:new", "home:open", "home:recover", "home:settings", "home:about"] {
                 assert!(crate::scenario::handle_at(id).is_some(), "{id} is listed ({os:?})");
             }
-            for id in ["home:shortcuts", "home:crashes"] {
+            // No design is open here: a tablet leaves the design entries out, desktop greys them.
+            for id in ["home:save", "home:export", "home:shortcuts", "home:crashes"] {
                 assert_eq!(crate::scenario::handle_at(id).is_none(), touch, "{id} ({os:?})");
             }
             for id in ["home:kofi", "home:discord"] {
