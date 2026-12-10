@@ -217,8 +217,10 @@ impl SolveApp {
     fn begin_picker(&mut self, open: impl FnOnce(&crate::Services) -> Option<FilePickerFuture>, complete: Completion) {
         let mut future = match guard_picker(|| open(&self.services)) {
             Ok(Some(future)) => future,
+            // The host has no dialog (the native Android build has none yet): say so, not nothing.
             Ok(None) => {
                 complete(self, None);
+                self.set_status(tr!(self, "file.picker_unavailable").to_string(), true);
                 return;
             }
             Err(()) => {
