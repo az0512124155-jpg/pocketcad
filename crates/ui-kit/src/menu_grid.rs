@@ -441,7 +441,9 @@ fn grid_keys(ui: &egui::Ui, focus_ids: &[Option<Id>], layout: &GridLayout) {
 fn grid_cell(ui: &mut egui::Ui, item: &Item, rect: Rect, id: Id, pin: &GridPin, interactive: bool, dragging: bool, out: &mut MenuOutput) -> bool {
     let t = Tokens::get();
     let ctx = ui.ctx().clone();
-    let sense = match (item.draggable, item.enabled) {
+    // On touch a drag on a cell scrolls the grid; reordering by drag is for the pointer.
+    let draggable = item.draggable && !crate::ribbon::TOUCH;
+    let sense = match (draggable, item.enabled) {
         (true, true) => Sense::click_and_drag(),
         (true, false) => Sense::drag(),
         (false, true) => Sense::click(),

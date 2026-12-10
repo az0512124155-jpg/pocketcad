@@ -264,9 +264,11 @@ fn draw_level(
         let response = ui.interact(
             primary,
             item.widget_id.unwrap_or_else(|| ui.make_persistent_id(("entry", &item.id, index))),
-            if item.draggable && item.enabled {
+            // On touch a finger drag on a row must scroll the list, not pick the row up (a drag
+            // that starts on a row takes the whole gesture from the list's scroll).
+            if item.draggable && item.enabled && !crate::ribbon::TOUCH {
                 Sense::click_and_drag()
-            } else if item.draggable {
+            } else if item.draggable && !crate::ribbon::TOUCH {
                 Sense::drag()
             } else if item.enabled {
                 Sense::click()
