@@ -4836,6 +4836,7 @@ version = "0.58.1"
 dependencies = [
  "android_logger",
  "eframe",
+ "jni",
  "log",
  "solidcraft-engine",
  "solidcraft-look",
@@ -6293,6 +6294,7 @@ dependencies = [
 name = "solidcraft"
 version = "0.58.1"
 dependencies = [
+ "base64 0.22.1",
  "block2 0.6.2",
  "eframe",
  "egui",

@@ -8,12 +8,19 @@
 #![cfg(target_os = "android")]
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use eframe::egui;
+use jni::JavaVM;
+use jni::objects::{JObject, JString};
+use jni::{jni_sig, jni_str};
 use solidcraft_engine::Session;
-use solidcraft_ui_egui::{FilePickerFuture, Services, SolveApp};
+use solidcraft_ui_egui::{FilePickerFuture, OpenFilter, Services, SolveApp};
 use winit::platform::android::activity::AndroidApp;
 
 mod save_name;
@@ -36,6 +43,7 @@ fn android_main(app: AndroidApp) {
     let data = app.internal_data_path();
     let external = app.external_data_path();
     let files = external.iter().chain(data.iter().filter(|path| Some(*path) != external.as_ref())).map(|path| path.join("PocketCAD")).collect();
+    let picker_app = app.clone();
     let mut options = eframe::NativeOptions { android_app: Some(app), depth_buffer: 0, ..Default::default() };
     options.persistence_path = data.map(|d| d.join("app.ron"));
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
@@ -43,7 +51,7 @@ fn android_main(app: AndroidApp) {
         let base = create.device_descriptor.clone();
         create.device_descriptor = std::sync::Arc::new(move |adapter| solidcraft_viewport_gpu::window_device_request(adapter, base(adapter)));
     }
-    let started = eframe::run_native("PocketCAD", options, Box::new(move |cc| Ok(Box::new(Pocket::new(cc, files)) as Box<dyn eframe::App>)));
+    let started = eframe::run_native("PocketCAD", options, Box::new(move |cc| Ok(Box::new(Pocket::new(cc, files, picker_app)) as Box<dyn eframe::App>)));
     if let Err(e) = started {
         log::error!("PocketCAD could not start: {e}");
     }
@@ -61,11 +69,20 @@ struct Pocket {
 }
 
 impl Pocket {
-    fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>, picker_app: AndroidApp) -> Self {
         solidcraft_ui_egui::install_logic_input_guard(&cc.egui_ctx);
         solidcraft_ui_egui::fonts::setup_fonts(&cc.egui_ctx);
         let mut services = Services::default();
-        // No file dialog on Android yet (task E): Save and Export write into the app's folder.
+        // Open, Import and New drawing use Android's picker (PocketActivity); Save and Export write
+        // into the app's folder (task E).
+        let open_ctx = cc.egui_ctx.clone();
+        services.pick_open = Some(Box::new(move |_filters: &[OpenFilter]| -> FilePickerFuture {
+            // shortcut: the picker ignores the extension filters and accepts any file, the app checks the type, a later pass can pass MIME types.
+            if launch_picker(&picker_app).is_none() {
+                return Box::pin(std::future::ready(None));
+            }
+            Box::pin(PickFuture { app: picker_app.clone(), ctx: open_ctx.clone() })
+        }));
         let save_error = Rc::new(RefCell::new(None));
         let picker_error = Rc::clone(&save_error);
         let ctx = cc.egui_ctx.clone();
@@ -94,6 +111,60 @@ impl Pocket {
         // The empty design takes Units of new designs, as in the other apps.
         solidcraft_ui_egui::prefs::apply_new_design(&mut app);
         Self { app, save_error, keyboard_field: None, ctx: cc.egui_ctx.clone(), pointers: touch::PointerReader::default() }
+    }
+}
+
+/// Starts `PocketActivity.pickFile()` on the Java side. None if the call failed.
+#[allow(unsafe_code)]
+fn launch_picker(app: &AndroidApp) -> Option<()> {
+    // SAFETY: the VM and activity pointers come from the running NativeActivity and stay valid.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        // SAFETY: the activity reference is the live NativeActivity object.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        env.call_method(&activity, jni_str!("pickFile"), jni_sig!("()V"), &[])?;
+        Ok(())
+    })
+    .ok()
+}
+
+/// Asks `PocketActivity.takeResult()`: None while the user is choosing; Some(None) when cancelled
+/// (or when the call fails); Some(Some(path)) with the copied file.
+#[allow(unsafe_code)]
+fn take_picked(app: &AndroidApp) -> Option<Option<String>> {
+    // SAFETY: as in `launch_picker`.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<Option<Option<String>>> {
+        // SAFETY: as in `launch_picker`.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let value = env.call_method(&activity, jni_str!("takeResult"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let text = env.cast_local::<JString>(value)?.try_to_string(env)?;
+        Ok(Some((!text.is_empty()).then_some(text)))
+    })
+    .unwrap_or(Some(None))
+}
+
+/// The picker's answer. The activity cannot call back into Rust, so it is polled; while waiting,
+/// the app asks again every 200 ms.
+struct PickFuture {
+    app: AndroidApp,
+    ctx: egui::Context,
+}
+
+impl Future for PickFuture {
+    type Output = Option<String>;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match take_picked(&self.app) {
+            Some(answer) => Poll::Ready(answer),
+            None => {
+                self.ctx.request_repaint_after(Duration::from_millis(200));
+                Poll::Pending
+            }
+        }
     }
 }
 
