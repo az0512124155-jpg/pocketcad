@@ -71,7 +71,10 @@ Work: ROADMAP.md, CONTRIBUTING.md ("Where help is wanted most"), `help wanted`, 
 - Kernel operations (any CAD app needs them) go in `solidcore/`; one feature's math goes in a `crates/feature-*` crate that uses `crates/math` and reaches the kernel only through `kernel-api` (no `solidcore*` dependency): `.agents/skills/solidcraft-layers/SKILL.md`.
 - Only `crates/kernel` uses truck; solidcore only via `solidcore-ops`/`-tess`/`-record` (`xtask/solidcore-seam.txt`): `cargo xtask layers`/`app-geometry`, `docs/layers.md`.
 - One outer UI container, one camera path (`navigation::handle`), colours from theme tokens: `cargo xtask ui-containers`.
-- Rust-only app code; builds for wasm: `cargo xtask wasm`, `cargo xtask web-offline-test`.
+- Rust-only app code, with one exception the owner approved (2026-12-10): the native Android build
+  has a small Java `PocketActivity` (`android-native/app/src/main/java/`) that only shows the system
+  file picker and copies the chosen file to the app's cache for Rust. Java for anything else needs
+  the owner's approval first. Builds for wasm: `cargo xtask wasm`, `cargo xtask web-offline-test`.
 - Name: SolidCraft; old name: `docs/compatibility.md`.
 - Sort message catalogs, `mod` lines and languages: `cargo xtask lists`. No generated-file edits (`docs/features.md`, `THIRD-PARTY-LICENSES.txt`).
 - One new file per design-format change in `crates/doc/src/format/pending/`: `scripts/test-format-pending.sh`.
