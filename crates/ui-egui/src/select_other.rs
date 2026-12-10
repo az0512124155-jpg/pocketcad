@@ -911,6 +911,22 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: Held) -> bool {
     open_with(app, &proj, at, held)
 }
 
+/// A finger or pen held still on a face picks that face and opens the quick menu beside it, with
+/// the modeling commands for it (Press Pull, Extrude, Fillet, ...). Anything else under it keeps
+/// the list, so the person chooses.
+fn open_touch_hold(app: &mut SolveApp, proj: &Proj, at: Pos2, held: Held) -> bool {
+    crate::browser::prepare_body_paths(app);
+    let (rows, _) = rows_capped(app, proj, at, app.preferences.select_other_hidden);
+    let Some(face) = rows.iter().find(|row| matches!(row.category, Category::Faces)) else {
+        return open_with(app, proj, at, held);
+    };
+    apply(app, face, false, false);
+    // The selection changed by this pick, not by a click: the quick menu must not close again.
+    app.menu.quick.seen = app.session.selection.clone();
+    crate::quick_menu::open(app, at);
+    true
+}
+
 fn open_with(app: &mut SolveApp, proj: &Proj, at: Pos2, held: Held) -> bool {
     // Ensure placed-body occurrence paths are cached for small/medium assemblies without blocking
     // large ones.
@@ -1185,7 +1201,7 @@ pub fn track_hold(
                 // tap there would be.
                 crate::tools::on_click(app, proj, p0, held.shift);
             } else if !down && !area {
-                opened = open_with(app, proj, p0, held);
+                opened = open_touch_hold(app, proj, p0, held);
             }
         }
     }

@@ -1738,6 +1738,22 @@ fn a_finger_held_still_opens_the_list_when_it_lifts() {
     assert!(h.app.session.selection.is_empty(), "{:?}", h.app.session.selection);
 }
 
+/// A finger held still on a face picks the face and opens the quick menu for it, not the list.
+#[test]
+fn a_finger_held_still_on_a_face_opens_the_quick_menu() {
+    let mut h = Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.preferences.touchscreen_navigation = true;
+    h.frames(2);
+    h.settle();
+    let at = h.call("ui.at", json!({"world": [20, 15, 20]}))["result"].clone();
+    let p = pos(&at);
+    hold_then_drag(&mut h, p, p, false);
+    assert!(!crate::select_other::is_open(&h.app), "the face opened the list");
+    assert!(h.app.viewport.context_menu.is_some(), "the quick menu did not open");
+    assert!(matches!(h.app.session.selection.first(), Some(Sel::Face { .. })), "{:?}", h.app.session.selection);
+}
+
 /// A finger held still and then moved draws a selection box from where it was held, and the view
 /// does not turn with it, though a finger's plain drag does.
 #[test]
