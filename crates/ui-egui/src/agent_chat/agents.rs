@@ -430,6 +430,8 @@ pub const OPENAI_PRESETS: &[ApiPreset] = &[
     // AI/ML API lists image, video and speech models too; the picker keeps the chat ones (#20006).
     ApiPreset { name: "AI/ML API", base_url: "https://api.aimlapi.com/v1" },
     ApiPreset { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1" },
+    // NVIDIA NIM lists embedding, guard and detector models too; the picker drops them (`listed_models`).
+    ApiPreset { name: "NVIDIA NIM", base_url: "https://integrate.api.nvidia.com/v1" },
 ];
 
 /// Anthropic-compatible endpoints people use. The base URL is the one their documentation calls

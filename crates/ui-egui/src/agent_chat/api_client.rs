@@ -3215,8 +3215,17 @@ fn tool_title(name: &str, args: &Value) -> String {
 fn chat_capable(row: &Value) -> bool {
     match row.get("type").and_then(Value::as_str).and_then(|t| t.split_once('/')) {
         Some((_, endpoint)) => matches!(endpoint, "chat-completions" | "messages"),
-        None => true,
+        None => !non_chat_id(row.get("id").and_then(Value::as_str).unwrap_or("")),
     }
+}
+
+/// Model ids that name an embedding, reranker, guard, detector or other non-chat model. NVIDIA NIM
+/// lists these without a `type`, so the id is the only hint. shortcut: a keyword list; a chat model
+/// with one of these words in its id would be hidden, so check new NIM models by hand.
+fn non_chat_id(id: &str) -> bool {
+    const WORDS: &[&str] = &["embed", "rerank", "guard", "safety", "detector", "calibration", "clip", "pii", "translate", "retriever", "gliner", "topic-control"];
+    let id = id.to_ascii_lowercase();
+    WORDS.iter().any(|w| id.contains(w))
 }
 
 /// The ids of a `/models` body and the names the endpoint gives them (when not just the id), in
@@ -4436,6 +4445,22 @@ mod tests {
     /// there several times beside image, video, speech and embedding models. A recorded sample of
     /// that listing (`tests/fixtures/aimlapi-models.json`: 15 rows, 8 ids, 3 of them chat models)
     /// gives the picker the 3 chat models, once each, in the order they are first listed.
+    #[test]
+    fn nim_listing_keeps_chat_models_only() {
+        let body = json!({"data": [
+            {"id": "z-ai/glm-5.3-flash"},
+            {"id": "nvidia/nv-embedqa-mistral-7b-v2"},
+            {"id": "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"},
+            {"id": "nvidia/ai-synthetic-video-detector"},
+            {"id": "nvidia/nvclip"},
+            {"id": "stepfun-ai/step-5-preview"},
+            {"id": "nvidia/nemotron-3.5-embed-1b"},
+            {"id": "z-ai/glm-5.3-flash"}
+        ]});
+        let ids: Vec<String> = listed_models(&body, "name").unwrap().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["z-ai/glm-5.3-flash", "stepfun-ai/step-5-preview"]);
+    }
+
     #[test]
     fn a_listing_with_api_types_keeps_only_chat_models_once() {
         crate::i18n::install();
