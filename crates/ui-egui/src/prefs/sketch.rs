@@ -586,7 +586,8 @@ fn check_width(ui: &egui::Ui, label: &str, help: bool) -> f32 {
 /// Standard checkbox, its hover help, and its existing field target.
 pub(super) fn check(ui: &mut egui::Ui, key: &str, label: &str, help: Option<&str>, value: &mut bool) -> egui::Response {
     let help = help.map(solidcraft_ui_text::tr_by_id);
-    ui.horizontal_top(|ui| {
+    // Centred, not top-aligned: the help icon sits level with the label on a tall tablet row.
+    ui.horizontal(|ui| {
         let t = Tokens::get();
         let show_help = help.is_some() && !crate::ui_kit::settings_search::suppress_chrome(ui);
         let width = (ui.available_width() - if show_help { t.space_8 + t.space_12 + 1.0 } else { 0.0 }).max(0.0).min(check_width(

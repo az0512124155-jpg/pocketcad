@@ -1025,10 +1025,13 @@ pub fn settings_inline_note(ui: &mut Ui, text: &str) {
         return;
     }
     let t = Tokens::get();
-    let galley = if super::settings_page_active(ui) && ui.layout().main_wrap() {
-        ui.painter().layout(text.to_owned(), FontId::proportional(t.font_body), t.form_dim, dimension(ui.max_rect().width()))
+    // A settings page's note wraps when it is wider than the row, instead of running off the window.
+    let natural = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(t.font_body), t.form_dim);
+    let avail = dimension(ui.available_width());
+    let galley = if super::settings_page_active(ui) && (ui.layout().main_wrap() || natural.size().x > avail) && avail > 0.0 {
+        ui.painter().layout(text.to_owned(), FontId::proportional(t.font_body), t.form_dim, avail)
     } else {
-        ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(t.font_body), t.form_dim)
+        natural
     };
     let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
