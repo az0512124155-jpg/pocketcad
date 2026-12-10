@@ -12,6 +12,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use solidcraft_engine::Session;
 use solidcraft_ui_egui::{FilePickerFuture, OpenFilter, Services, SolveApp};
 use winit::platform::android::activity::AndroidApp;
 
+mod http;
 mod save_name;
 mod touch;
 
@@ -76,6 +78,7 @@ impl Pocket {
         // Open, Import and New drawing use Android's picker (PocketActivity); Save and Export write
         // into the app's folder (task E).
         let open_ctx = cc.egui_ctx.clone();
+        services.agent_http = Some(Arc::new(http::agent_http));
         services.pick_open = Some(Box::new(move |_filters: &[OpenFilter]| -> FilePickerFuture {
             // shortcut: the picker ignores the extension filters and accepts any file, the app checks the type, a later pass can pass MIME types.
             if launch_picker(&picker_app).is_none() {

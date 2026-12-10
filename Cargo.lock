@@ -4838,10 +4838,12 @@ dependencies = [
  "eframe",
  "jni",
  "log",
+ "rustls",
  "solidcraft-engine",
  "solidcraft-look",
  "solidcraft-ui-egui",
  "solidcraft-viewport-gpu",
+ "ureq",
  "winit",
 ]
 
@@ -7941,6 +7943,7 @@ dependencies = [
  "rustls-platform-verifier",
  "ureq-proto",
  "utf8-zero",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -8656,6 +8659,15 @@ name = "webpki-root-certs"
 version = "1.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "58ec80e73fd8baf57bf0d9615554c75348bda990d6d5bbeab964dd068319fecb"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf85cb06032201fa7c6f829d7db5a7e5aa45bcc0655327713065f6f0576731bf"
 dependencies = [
  "rustls-pki-types",
 ]

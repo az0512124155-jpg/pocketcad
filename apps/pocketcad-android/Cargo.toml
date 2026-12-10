@@ -33,6 +33,8 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "android-nativ
 winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 android_logger = "0.15"
 jni = "0.22"
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 log = { workspace = true }
 
 [features]

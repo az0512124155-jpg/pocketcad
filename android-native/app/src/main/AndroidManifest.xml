@@ -1,11 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- No network permission: the CAD app runs offline. PocketActivity (Java) shows the file picker. -->
+    <!-- INTERNET: the AI chat calls the model provider the user configured (owner approved 2026-12-10). -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="PocketCAD"
         android:theme="@style/NativeTheme">
-        <!-- PocketActivity is a NativeActivity with the file picker (PocketActivity.java). Keep the live design during rotation, window resizing, or keyboard attachment. -->
+        <!-- Keep the live design during rotation, window resizing, or keyboard attachment. -->
+        <!-- PocketActivity is a NativeActivity that shows the file picker (see PocketActivity.java). -->
         <activity
             android:name="app.pocketcad.nativeapp.PocketActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|density|uiMode"
