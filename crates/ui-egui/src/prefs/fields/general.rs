@@ -65,6 +65,8 @@ macro_rules! general_preferences {
             open_designs: Vec<String> = Vec::new(), PAGE_GENERAL;
             /// How strongly a print face stands out in the viewport (#8429): the share of the section
             /// colour in its tint, 0 to 1; its outline follows. 0 draws no highlight.
+            /// Pro unlocked in a `paywall-test` build (testers only, never the store): see `entitlement`.
+            paywall_test_pro: bool = false, 0;
             print_face_highlight: f32 = 0.2, PAGE_GENERAL, accept(0.0..=1.0);
             /// Keep offering the single autosave after browser departure; disabling it also affects exits without a prompt.
             recover_after_browser_leave: bool = true, PAGE_GENERAL => check_id_help("prefs.recover_after_browser_leave", "prefs.recover_after_browser_leave_tip");

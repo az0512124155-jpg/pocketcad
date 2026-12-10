@@ -33,3 +33,7 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "android-nativ
 winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 android_logger = "0.15"
 log = { workspace = true }
+
+[features]
+# The testers' build: Pro can be switched on in Settings (`paywall-test` in ui-egui). The store build leaves it off.
+paywall-test = ["solidcraft-ui-egui/paywall-test"]

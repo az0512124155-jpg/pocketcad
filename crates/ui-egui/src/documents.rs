@@ -2584,6 +2584,9 @@ fn make_room(app: &mut SolveApp, at: usize) -> Result<usize, String> {
     if app.docs.slots.len() >= MAX_OPEN {
         return Err(format!("at most {MAX_OPEN} designs can be open"));
     }
+    if !crate::entitlement::pro(app) && app.docs.slots.iter().flatten().count() >= crate::entitlement::FREE_OPEN {
+        return Err(tr!(app, "plan.free_one_design").to_owned());
+    }
     Ok(at.min(app.docs.slots.len()))
 }
 

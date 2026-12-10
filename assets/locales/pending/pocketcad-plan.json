@@ -1,0 +1,12 @@
+{
+  "en": {
+    "plan.title": "Plan",
+    "plan.free": "Free: one design open at a time.",
+    "plan.pro": "Pro: unlimited designs.",
+    "plan.free_one_design": "The free plan keeps one design open. Close the other design, or upgrade to Pro.",
+    "plan.upgrade_soon": "Upgrade (coming soon)",
+    "plan.test_build": "Test build: switching Pro on or off charges nothing.",
+    "plan.test_unlock": "Turn Pro on (test)",
+    "plan.test_lock": "Turn Pro off (test)"
+  }
+}

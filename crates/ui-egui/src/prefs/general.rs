@@ -7,6 +7,22 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
         let labels = t.space_24 * 6.0 + t.space_6;
         ui_kit::settings_heading_with_tag(ui, tr!(app, "prefs.general"), tr!(app, "prefs.general_note"), Some(crate::settings_profiles::tag));
         crate::settings_profiles::section(app, ui);
+        ui_kit::settings_section(ui, "plan", tr!(app, "plan.title"), |ui| {
+            let pro = crate::entitlement::pro(app);
+            ui_kit::settings_inline_note(ui, if pro { tr!(app, "plan.pro") } else { tr!(app, "plan.free") });
+            #[cfg(feature = "paywall-test")]
+            {
+                ui_kit::settings_inline_note(ui, tr!(app, "plan.test_build"));
+                let label = if app.preferences.paywall_test_pro { tr!(app, "plan.test_lock") } else { tr!(app, "plan.test_unlock") };
+                if ui_kit::button(ui, label, ui_kit::Button::Normal).clicked() {
+                    app.preferences.paywall_test_pro = !app.preferences.paywall_test_pro;
+                }
+            }
+            #[cfg(not(feature = "paywall-test"))]
+            {
+                let _ = ui_kit::button(ui, tr!(app, "plan.upgrade_soon"), ui_kit::Button::Enabled(false));
+            }
+        });
         ui_kit::settings_section(ui, "language", tr!(app, "ui.language"), |ui| {
             ui_kit::settings_form(ui, labels, |ui| {
                 let locked = app.policy.locks("language");
