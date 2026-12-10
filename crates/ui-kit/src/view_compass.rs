@@ -261,6 +261,124 @@ pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
     show_with_layout(ui, compass, crate::ribbon::TOUCH)
 }
 
+/// Half the cube's edge on screen, in points.
+const CUBE_HALF: f32 = 20.0;
+
+/// The faces a cube navigator can show: its axis name and outward normal.
+const CUBE_FACES: [(&str, [f64; 3]); 6] = [
+    ("+Z", [0.0, 0.0, 1.0]),
+    ("-Z", [0.0, 0.0, -1.0]),
+    ("-Y", [0.0, -1.0, 0.0]),
+    ("+Y", [0.0, 1.0, 0.0]),
+    ("+X", [1.0, 0.0, 0.0]),
+    ("-X", [-1.0, 0.0, 0.0]),
+];
+
+/// A face of the cube that faces the viewer, drawn on screen.
+struct CubeFace {
+    name: &'static str,
+    normal: [f64; 3],
+    corners: [Pos2; 4],
+    centre: Pos2,
+}
+
+/// The four corners of the face with outward normal `n`, in order around it (unit cube).
+fn face_corners(n: [f64; 3]) -> [[f64; 3]; 4] {
+    let k = (0..3).find(|&i| n[i].abs() > 0.5).unwrap_or(0);
+    let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(sa, sb)| {
+        let mut p = [0.0; 3];
+        p[k] = n[k];
+        p[a] = sa;
+        p[b] = sb;
+        p
+    })
+}
+
+/// The faces turned toward the viewer, as the camera poses them. A convex cube shows no face
+/// behind another, so they need no ordering.
+fn cube_faces(axes: &ViewAxes, c: Pos2) -> Vec<CubeFace> {
+    let screen = |v: [f64; 3]| {
+        let ([x, y], _) = axes.pose(v);
+        c + vec2(x as f32, y as f32) * CUBE_HALF
+    };
+    CUBE_FACES
+        .iter()
+        .filter(|(_, n)| axes.pose(*n).1 > 0.0)
+        .map(|&(name, normal)| {
+            let corners = face_corners(normal).map(screen);
+            CubeFace { name, normal, corners, centre: screen(normal) }
+        })
+        .collect()
+}
+
+/// Whether `p` lies inside the convex quad `q` (its corners in order).
+fn inside_quad(q: &[Pos2; 4], p: Pos2) -> bool {
+    let mut sign = 0.0_f32;
+    for i in 0..4 {
+        let (a, b) = (q[i], q[(i + 1) % 4]);
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        if cross.abs() < 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if sign != cross.signum() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The cube navigator (tablet builds): a box that turns with the view. Clicking a face looks
+/// along its normal, the Home chip returns to the home view, and a drag orbits as on the axes.
+pub fn show_cube(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
+    let t = Tokens::get();
+    let c = compass.centre;
+    let [home, _] = chip_rects(c, true);
+    let painter = ui.painter_at(compass.clip);
+    painter.circle(c, RADIUS, t.overlay.gamma_multiply(if compass.hover.is_some() { 1.0 } else { 0.35 }), Stroke::new(1.0, t.border.gamma_multiply(0.75)));
+    let faces = cube_faces(&compass.axes, c);
+    let hover = compass.hover.filter(|_| !compass.orbiting);
+    let hovered = hover.and_then(|p| faces.iter().position(|f| inside_quad(&f.corners, p)));
+    for (i, face) in faces.iter().enumerate() {
+        let fill = if hovered == Some(i) { t.accent_soft } else { t.panel };
+        painter.add(egui::Shape::convex_polygon(face.corners.to_vec(), fill, Stroke::new(1.0, t.border)));
+        painter.text(face.centre, egui::Align2::CENTER_CENTER, face.name, egui::FontId::proportional(12.0), t.text);
+        solidcraft_ui_registry::publish_handle(&format!("axis_view:{}", face.name), face.centre);
+    }
+    painter.circle(home.center(), 12.0, t.overlay.gamma_multiply(0.5), Stroke::new(1.0, t.border));
+    crate::icons::paint_icon(&painter, Rect::from_center_size(home.center(), vec2(18.0, 18.0)), "home", f32::from(t.icon.a()) / 255.0);
+    if hover.is_some_and(|p| home.contains(p)) || hovered.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !ui.input(|i| i.pointer.primary_clicked()) {
+        return None;
+    }
+    let p = hover?;
+    if home.contains(p) {
+        return Some(ViewAction::Home);
+    }
+    hovered.and_then(|i| faces.get(i)).map(|face| ViewAction::Snap { axis: face.name, direction: face.normal })
+}
+
+#[cfg(test)]
+mod cube_tests {
+    use super::*;
+
+    /// Looking at the front (from -Y): one face is turned toward the viewer, and its centre is
+    /// inside it.
+    #[test]
+    fn front_view_shows_one_face_and_its_centre_hits_it() {
+        let axes = ViewAxes { right: [1.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], back: [0.0, -1.0, 0.0] };
+        let faces = cube_faces(&axes, Pos2::new(100.0, 100.0));
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].name, "-Y");
+        assert!(inside_quad(&faces[0].corners, faces[0].centre));
+        assert!(!inside_quad(&faces[0].corners, Pos2::new(0.0, 0.0)));
+    }
+}
+
 fn show_with_layout(ui: &mut egui::Ui, compass: &Compass, touch: bool) -> Option<ViewAction> {
     let t = Tokens::get();
     let c = compass.centre;

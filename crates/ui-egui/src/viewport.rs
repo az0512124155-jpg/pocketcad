@@ -14876,8 +14876,10 @@ fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, focused_v
         home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),
         turn_around_label: (focused_view && app.preferences.navigator_turn_around).then(|| tr!(app, "ui.navigator_turn_around").to_owned()),
     };
-    // The compass returns a view action; its drag came from `axis_view_orbit` above.
-    match crate::view_compass::show(ui, &compass) {
+    // The compass returns a view action; its drag came from `axis_view_orbit` above. Tablet builds
+    // show the turning cube instead of the signed axes.
+    let picked = if crate::prefs::TABLET_DEFAULTS { crate::view_compass::show_cube(ui, &compass) } else { crate::view_compass::show(ui, &compass) };
+    match picked {
         Some(crate::view_compass::ViewAction::Snap { direction, .. }) => {
             // The tip the view already looks from turns it round. The view itself comes from
             // `view.navigate`, as for the custom navigator's faces, so both pick a view one way (#21480).
