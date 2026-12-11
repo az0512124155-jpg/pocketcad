@@ -33,7 +33,7 @@ const CLICK: f32 = 6.0;
 #[derive(Default)]
 pub struct Watch {
     /// The selection last seen: a different one is a change.
-    seen: Vec<Sel>,
+    pub(crate) seen: Vec<Sel>,
     /// Where the primary button went down in the viewport, while it is down.
     press: Option<Pos2>,
     /// The last viewport click that did not move (where and when it was let go).
