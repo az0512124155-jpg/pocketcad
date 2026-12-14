@@ -1225,7 +1225,8 @@ fn touch_slots(row: Rect, label_width: Option<f32>) -> (Rect, Option<Rect>, Opti
     let gap = CARD_INSET;
     let right = row.right() - gap;
     let top = row.top() + gap;
-    if row.width() < 3.0 * side + 2.0 * gap {
+    // Keep at least one usable tab beside the menu before splitting out Fold.
+    if row.width() < 3.0 * side + 4.0 * gap {
         return (row, None, None);
     }
     let fold = Rect::from_min_size(pos2(right - side, top), vec2(side, side));
@@ -1237,19 +1238,25 @@ fn touch_slots(row: Rect, label_width: Option<f32>) -> (Rect, Option<Rect>, Opti
     (tabs, labels, Some(fold))
 }
 
-/// Put the optional label switch in the tab menu when it would crowd out the tabs.
+#[derive(Default)]
+struct TabMenu<'a> {
+    labels: Option<&'a str>,
+    fold: Option<&'a str>,
+}
+
+/// Put controls in the tab menu when they would crowd out the tabs.
 fn touch_controls<'a>(
     ui: &mut egui::Ui,
     row: Rect,
     folded: bool,
-    fold_tip: &str,
+    fold_tip: &'a str,
     labels: Option<(&'a str, &'a str)>,
-) -> (Rect, bool, bool, Option<&'a str>) {
+) -> (Rect, bool, bool, TabMenu<'a>) {
     let t = Tokens::get();
     let width = labels.map(|(a, b)| tab_width(ui, a).max(tab_width(ui, b)).ceil());
     let (tabs, caption, fold) = touch_slots(row, width);
-    let menu_label = labels.filter(|_| caption.is_none()).map(|(label, _)| label);
-    let Some(fold) = fold else { return (row, false, false, menu_label) };
+    let menu = TabMenu { labels: labels.filter(|_| caption.is_none()).map(|(label, _)| label), fold: fold.is_none().then_some(fold_tip) };
+    let Some(fold) = fold else { return (row, false, false, menu) };
     let mut toggle_labels = false;
     if let (Some(rect), Some((label, _))) = (caption, labels) {
         let response = crate::button_at(ui, "touch_labels", rect, label, crate::Button::Enabled(true));
@@ -1273,13 +1280,13 @@ fn touch_controls<'a>(
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(!folded));
     solidcraft_ui_registry::publish_target("ribbon:view.ribbon_tabs_only", fold);
     let clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(fold_tip).clicked();
-    (tabs, toggle_labels, clicked, menu_label)
+    (tabs, toggle_labels, clicked, menu)
 }
 
 /// Keep touch controls outside the scroll area, including on translated toolbars.
 pub fn touch_tabs(ui: &mut egui::Ui, data: &Tabs, row: Rect, folded: bool, fold_tip: &str, labels: Option<(&str, &str)>) -> TabsOut {
-    let (strip, toggle, fold, menu_label) = touch_controls(ui, row, folded, fold_tip, labels);
-    let mut out = tabs_inner(ui, data, strip, menu_label);
+    let (strip, toggle, fold, menu) = touch_controls(ui, row, folded, fold_tip, labels);
+    let mut out = tabs_inner(ui, data, strip, menu);
     if toggle {
         out.actions.push(TabAction::ToggleLabels);
     }
@@ -1292,10 +1299,10 @@ pub fn touch_tabs(ui: &mut egui::Ui, data: &Tabs, row: Rect, folded: bool, fold_
 /// Draws the tab row in `row`: the tabs (scrolled sideways when they don't fit), the + button,
 /// room for the search field and the buttons after it.
 pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
-    tabs_inner(ui, row_data, row, None)
+    tabs_inner(ui, row_data, row, TabMenu::default())
 }
 
-fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<&str>) -> TabsOut {
+fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu: TabMenu<'_>) -> TabsOut {
     let t = Tokens::get();
     let h = &row_data.handles;
     let widths: Vec<f32> = row_data.tabs.iter().map(|tab| tab_width(ui, tab.label)).collect();
@@ -1333,8 +1340,8 @@ fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<
     let mut end = if row_data.search_width > 0.0 { search.left() - 6.0 } else { search.left() };
     let available = end - row.left() - inset;
     if TOUCH
-        && (tabs_width > available || menu_label.is_some())
-        && available >= 2.0 * add_size
+        && (tabs_width > available || menu.labels.is_some() || menu.fold.is_some())
+        && available >= add_size
         && let Some(tip) = row_data.add
     {
         let rect = Rect::from_min_size(pos2(end - add_size, row.top() + inset), vec2(add_size, add_size));
@@ -1342,18 +1349,27 @@ fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<
         let response = crate::icon_button_at(ui, rect, "dots", tip);
         solidcraft_ui_registry::publish_target(&handle(h.action, "all_tabs"), rect);
         if response.clicked() || crate::Menu::response_is_open(&response) {
-            let mut entries: Vec<_> = row_data
-                .tabs
-                .iter()
-                .map(|tab| crate::Item::action(&handle(h.tab, tab.id), tab.label, "").checked(tab.id == row_data.active))
-                .collect();
-            entries.push(crate::Item::sep());
-            if let Some(label) = menu_label {
+            let mut entries = Vec::new();
+            if let Some(fold) = menu.fold {
+                entries.push(crate::Item::action("view.ribbon_tabs_only", fold, ""));
+            }
+            if let Some(label) = menu.labels {
                 entries.push(crate::Item::action("ribbon:labels", label, ""));
+            }
+            if !entries.is_empty() {
+                entries.push(crate::Item::sep());
+            }
+            for tab in &row_data.tabs {
+                entries.push(crate::Item::action(&handle(h.tab, tab.id), tab.label, "").checked(tab.id == row_data.active));
+            }
+            if !row_data.tabs.is_empty() {
+                entries.push(crate::Item::sep());
             }
             entries.push(crate::Item::action(h.add, tip, "plus"));
             if let Some(pick) = crate::Menu::button_items_output(&response, &entries).picked {
-                if pick.id == "ribbon:labels" {
+                if pick.id == "view.ribbon_tabs_only" {
+                    actions.push(TabAction::Run { id: "view.ribbon_tabs_only".into() });
+                } else if pick.id == "ribbon:labels" {
                     actions.push(TabAction::ToggleLabels);
                 } else if pick.id == h.add {
                     actions.push(TabAction::Add { rect });
@@ -1361,6 +1377,10 @@ fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<
                     actions.push(TabAction::Select { index, already: row_data.tabs[index].id == row_data.active });
                 }
             }
+        }
+        // In a very narrow split, the menu itself may be the only target that fits.
+        if end - row.left() - inset < TOUCH_TARGET {
+            return TabsOut { actions, search };
         }
     }
     // The selected tab is scrolled into view when it or the row's width changes.
@@ -1400,7 +1420,8 @@ fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<
                         x += width + 2.0;
                         continue;
                     }
-                    let response = ui.interact(tr, ui.scope_id().with(("tab", tab.id)), Sense::click());
+                    let target = if TOUCH { visible } else { tr };
+                    let response = ui.interact(target, ui.scope_id().with(("tab", tab.id)), Sense::click());
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tab.label));
                     let style = tab_style(&t, tab.accent, tab.contextual, active, response.hovered());
                     ui.painter().rect(tr, corner, style.fill, Stroke::new(1.0, style.outline), egui::StrokeKind::Inside);
@@ -1419,14 +1440,13 @@ fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<
                         let bar = Rect::from_min_max(pos2(tr.left() + 6.0, row.bottom() - 3.0), pos2(tr.right() - 6.0, row.bottom() - 1.0));
                         ui.painter().rect_filled(bar, 1.0, tab.accent.color);
                     }
-                    if ui.clip_rect().contains(tr.center()) {
-                        // The rectangle published for picking is the strip the clip actually shows:
-                        // the last partial tab stops at the clip's edge rather than reaching under
-                        // the reserved search field (#22642). Clicks still land on the whole tab.
-                        solidcraft_ui_registry::publish_target(&handle(h.tab, tab.id), tr);
+                    if ui.clip_rect().contains(target.center()) {
+                        // Keep the touch target, aliases and published geometry on the
+                        // same side of the clip as the text, away from the menu (#22642).
+                        solidcraft_ui_registry::publish_target(&handle(h.tab, tab.id), target);
                         solidcraft_ui_registry::publish_rect(&handle(h.tab_rect, tab.id), visible);
                         for alias in tab.aliases {
-                            solidcraft_ui_registry::publish_handle(&handle(h.tab, alias), tr.center());
+                            solidcraft_ui_registry::publish_handle(&handle(h.tab, alias), target.center());
                         }
                     }
                     if response.clicked() {
@@ -1439,6 +1459,9 @@ fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<
                 }
                 if let Some(tip) = row_data.add {
                     let pr = Rect::from_min_size(pos2(x, all.top() + inset), vec2(add_size, add_size));
+                    if TOUCH && pr.intersect(ui.clip_rect()).width() < TOUCH_TARGET - 0.5 {
+                        return;
+                    }
                     if (row_data.menu_open_from)(pr) && !ui.rect_contains_pointer(pr) {
                         ui.painter().rect_filled(pr, t.control_radius, t.hover);
                     }

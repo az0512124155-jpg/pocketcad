@@ -488,9 +488,7 @@ impl TabsRig {
     }
 }
 
-/// A click on a tab selects it (saying whether it was the selected one), a right-click asks for
-/// the menu, the + button for its menu at its rect, and a button that is ready runs while one
-/// that is not runs nothing; an alias is published at its tab.
+/// Off-screen tabs and switches crowded out by a narrow window stay in the touch menu.
 #[test]
 fn touch_tab_menu_selects_an_offscreen_tab() {
     if !TOUCH {
@@ -513,17 +511,19 @@ fn touch_tab_menu_selects_an_offscreen_tab() {
         underline: None,
         handles: TAB_HANDLES,
     };
-    let frame = |events| {
+    let draw = |events, width, folded: bool| {
         solidcraft_ui_registry::clear_handles();
         let input =
             egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390.0, 800.0))), events, focused: true, ..Default::default() };
         let mut actions = Vec::new();
         crate::test_support::raw_frame(&ctx, input, |ui| {
-            let rect = Rect::from_min_size(Pos2::ZERO, vec2(280.0, TAB_ROW_HEIGHT));
-            actions = touch_tabs(ui, &row, rect, false, "Collapse", Some(("Show labels", "Hide labels"))).actions;
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, TAB_ROW_HEIGHT));
+            let labels = (!folded).then_some(("Show labels", "Hide labels"));
+            actions = touch_tabs(ui, &row, rect, folded, if folded { "Expand" } else { "Collapse" }, labels).actions;
         });
         actions
     };
+    let frame = |events| draw(events, 280.0, false);
     frame(Vec::new());
     assert!(solidcraft_ui_registry::rect_of("t:tab_rect:Annotate").is_none());
     let more = solidcraft_ui_registry::handle_at("t:action:all_tabs").unwrap();
@@ -541,8 +541,36 @@ fn touch_tab_menu_selects_an_offscreen_tab() {
     let action = solidcraft_ui_registry::handle_at("menu:Show labels").unwrap();
     frame(crate::test_support::pointer(action, true));
     assert_eq!(frame(crate::test_support::pointer(action, false)), [TabAction::ToggleLabels]);
+    for width in [140.0, 144.0, 148.0, 212.0, 216.0, 224.0] {
+        draw(Vec::new(), width, false);
+        let menu = solidcraft_ui_registry::rect_of("t:action:all_tabs").unwrap();
+        let targets = solidcraft_ui_registry::rects("t:tab:");
+        assert!(!targets.is_empty());
+        for (_, target) in targets {
+            assert!(target.width() >= TOUCH_TARGET - 0.5 && target.right() <= menu.left());
+        }
+    }
+    for width in [56.0, 96.0, 132.0] {
+        for folded in [false, true] {
+            let frame = |events| draw(events, width, folded);
+            frame(Vec::new());
+            assert!(solidcraft_ui_registry::rect_of("ribbon:view.ribbon_tabs_only").is_none());
+            let more = solidcraft_ui_registry::handle_at("t:action:all_tabs").unwrap();
+            assert!((0.0..width).contains(&more.x));
+            frame(crate::test_support::pointer(more, true));
+            frame(crate::test_support::pointer(more, false));
+            frame(Vec::new());
+            let name = if folded { "menu:Expand" } else { "menu:Collapse" };
+            let item = solidcraft_ui_registry::handle_at(name).unwrap();
+            frame(crate::test_support::pointer(item, true));
+            assert_eq!(frame(crate::test_support::pointer(item, false)), [TabAction::Run { id: "view.ribbon_tabs_only".into() }]);
+        }
+    }
 }
 
+/// A click on a tab selects it (saying whether it was the selected one), a right-click asks for
+/// the menu, the + button for its menu at its rect, and a button that is ready runs while one
+/// that is not runs nothing; an alias is published at its tab.
 #[test]
 fn the_tab_row_returns_what_was_clicked() {
     let rig = TabsRig::new();

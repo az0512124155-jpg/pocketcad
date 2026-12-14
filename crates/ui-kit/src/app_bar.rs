@@ -2145,8 +2145,9 @@ fn measure(ui: &egui::Ui, strip: &TabStrip, tab: &DocTab, name: &str, view_typed
     let n = tab.views.len();
     let dot = lead_width(tab);
     let shield = if tab.security.is_some() { 18.0 } else { 0.0 };
-    let mut name_w = text_width(ui, name, crate::type_face::semibold(t.font_button)) + shield;
-    let (full_name, least_name) = (name_w, least_name_width(ui, name, crate::type_face::semibold(t.font_button)) + shield);
+    let visual_name = crate::file_view::file_title(name);
+    let mut name_w = text_width(ui, &visual_name, crate::type_face::semibold(t.font_button)) + shield;
+    let (full_name, least_name) = (name_w, least_name_width(ui, &visual_name, crate::type_face::semibold(t.font_button)) + shield);
     let least;
     let label_w = |k: usize, v: &ViewTab| match view_typed {
         Some((i, text)) if i == k => text_width(ui, text, view_font(true)).max(RENAME_MIN),
@@ -3454,7 +3455,7 @@ pub fn tabs_with_view_drop_zones(ui: &mut egui::Ui, strip: &mut TabStrip, r: Rec
             }
             let shown_name = match &typed {
                 Some(text) if i == strip.selected => text.clone(),
-                _ => tab.name.to_string(),
+                _ => crate::file_view::file_title(tab.name).into_owned(),
             };
             let label = format!("{shown_name}{}", if tab.dirty { " •" } else { "" });
             let text = text_width(ui, &label, crate::type_face::semibold(t.font_button));
@@ -3613,7 +3614,8 @@ pub fn tabs_with_view_drop_zones(ui: &mut egui::Ui, strip: &mut TabStrip, r: Rec
         let ink = if active || lit { t.app_bar_text } else { t.app_bar_text.gamma_multiply(0.7) };
         let mark = if tab.dirty && plain { " •" } else { "" };
         let font = if active { crate::type_face::semibold(t.font_button) } else { FontId::proportional(t.font_button) };
-        let g = ui.painter().layout_no_wrap(format!("{}{mark}", tab.name), font.clone(), ink);
+        let visual_name = crate::file_view::file_title(tab.name);
+        let g = ui.painter().layout_no_wrap(format!("{visual_name}{mark}"), font.clone(), ink);
         let text_size = g.size();
         let badge = if tab.security.is_some() { 18.0 } else { 0.0 };
         let plus = if small_plus(strip, i) { SMALL_PLUS } else { 0.0 };
@@ -3633,7 +3635,7 @@ pub fn tabs_with_view_drop_zones(ui: &mut egui::Ui, strip: &mut TabStrip, r: Rec
         // A name too long for its room ends in "…", and the unsaved mark after it stays.
         let (g, marked) = if cut {
             let marked = ui.painter().layout_no_wrap(mark.to_string(), font.clone(), ink);
-            (elided_name(ui, tab.name, font, ink, (text_w - marked.size().x).max(0.0)), Some(marked))
+            (elided_name(ui, &visual_name, font, ink, (text_w - marked.size().x).max(0.0)), Some(marked))
         } else {
             (g, None)
         };

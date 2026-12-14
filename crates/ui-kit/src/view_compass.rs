@@ -199,18 +199,38 @@ fn touch_target(tips: &[Tip], chips: [Rect; 2], show_turn: bool, p: Pos2) -> Opt
     tip.map(|i| ViewAction::Snap { axis: tips[i].0, direction: tips[i].1 })
 }
 
-fn touch_click(ui: &egui::Ui, compass: &Compass, target_at: impl Fn(Pos2) -> Option<ViewAction>) -> Option<ViewAction> {
+/// Get the pointer on this view's layer, including a touch that has already
+/// left the screen in its release frame. Hosts can then filter covered points.
+pub fn view_pointer(ui: &egui::Ui, view: Rect, touch: bool) -> Option<Pos2> {
+    if !ui.is_enabled() || ui.ctx().dragged_id().is_some() || ui.ctx().drag_stopped_id().is_some() {
+        return None;
+    }
+    let (at, released) = ui.input(|i| {
+        let released = touch && i.pointer.primary_clicked();
+        (if released { i.pointer.interact_pos() } else { i.pointer.hover_pos() }, released)
+    });
+    at.filter(|p| {
+        view.contains(*p)
+            && ui.clip_rect().contains(*p)
+            && (ui.rect_contains_pointer(view) || (released && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())))
+    })
+}
+
+fn touch_click(ui: &egui::Ui, compass: &Compass, release: Option<Pos2>, target_at: impl Fn(Pos2) -> Option<ViewAction>) -> Option<ViewAction> {
     let id = ui.scope_id().with("axis_view_press");
-    let (pressed, origin, down, clicked, hover, at) = ui.input(|i| {
+    let (pressed, origin, down, clicked) = ui.input(|i| {
         let pointer = &i.pointer;
-        (
-            pointer.primary_pressed(),
-            pointer.press_origin(),
-            pointer.primary_down(),
-            pointer.primary_clicked(),
-            pointer.hover_pos(),
-            pointer.interact_pos(),
-        )
+        // A press followed by a release in one frame has already cleared press_origin.
+        let origin = pointer.press_origin().or_else(|| {
+            if !pointer.primary_pressed() {
+                return None;
+            }
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+                _ => None,
+            })
+        });
+        (pointer.primary_pressed(), origin, pointer.primary_down(), pointer.primary_clicked())
     });
     let mut target = ui.data(|d| d.get_temp::<ViewAction>(id));
     if pressed {
@@ -229,10 +249,7 @@ fn touch_click(ui: &egui::Ui, compass: &Compass, target_at: impl Fn(Pos2) -> Opt
         return None;
     }
     ui.data_mut(|d| d.remove::<ViewAction>(id));
-    // A touch release can remove hover in the same frame. Accept it only for a press
-    // that began on this control and is still on the same target and layer.
-    let release =
-        compass.hover.or_else(|| at.filter(|p| hover.is_none() && compass.clip.contains(*p) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())));
+    // Never recover a release that the host rejected under a floating panel.
     target.filter(|action| clicked && release.and_then(target_at) == Some(*action))
 }
 
@@ -263,6 +280,9 @@ pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
 
 const CUBE_MIN: f32 = 120.0;
 const CUBE_MAX: f32 = 132.0;
+// A face under 1.6 points wide on the largest cube is effectively edge-on.
+// A slight drift from a square-on camera must not hide the four arrows.
+const EDGE_ON_DEPTH: f64 = 0.03;
 
 /// The entire navigator footprint, including Home and the arrows. Shrink with the
 /// shorter side of the view, independent of camera angle, DPI and model zoom.
@@ -315,7 +335,7 @@ fn cube_faces(axes: &ViewAxes, c: Pos2, half: f32) -> Vec<CubeFace> {
     };
     CUBE_FACES
         .iter()
-        .filter(|(_, n)| axes.pose(*n).1 > 0.0001)
+        .filter(|(_, n)| axes.pose(*n).1 > EDGE_ON_DEPTH)
         .map(|&(name, normal)| {
             let corners = face_corners(normal).map(screen);
             CubeFace { name, normal, corners, centre: screen(normal) }
@@ -363,7 +383,7 @@ impl Cube {
         if faces.len() == 1 {
             for (axis, direction) in CUBE_FACES {
                 let ([x, y], depth) = axes.pose(direction);
-                if depth.abs() <= 0.0001 {
+                if depth.abs() <= EDGE_ON_DEPTH {
                     let v = vec2(x as f32, y as f32);
                     arrows.push((c + v * (half + 18.0), v, ViewAction::Snap { axis, direction }));
                 }
@@ -466,7 +486,7 @@ pub fn show_cube(ui: &mut egui::Ui, compass: &Compass, extent: f32) -> Option<Vi
     if target.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    touch_click(ui, compass, |p| cube.target(p))
+    touch_click(ui, compass, compass.hover, |p| cube.target(p))
 }
 
 #[cfg(test)]
@@ -523,10 +543,29 @@ mod cube_tests {
     }
 
     #[test]
+    fn a_slightly_off_axis_camera_keeps_the_neighbouring_views_reachable() {
+        for degrees in [-3.0_f64, -1.0, -0.03, 0.03, 1.0, 3.0] {
+            let (s, c) = degrees.to_radians().sin_cos();
+            let axes = ViewAxes { right: [c, s, 0.0], back: [s, -c, 0.0], ..FRONT };
+            let cube = Cube::new(&axes, Pos2::ZERO, CUBE_MAX);
+            if degrees.abs() < 2.0 {
+                assert_eq!(cube.faces.len(), 1);
+                assert_eq!(cube.arrows.len(), 4);
+                for &(at, _, action) in &cube.arrows {
+                    assert_eq!(cube.target(at), Some(action));
+                }
+            } else {
+                assert_eq!(cube.faces.len(), 2);
+                assert!(cube.arrows.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_cube_tap_survives_pointer_gone_but_drag_and_outside_presses_do_not_snap() {
         let ctx = crate::test_support::context();
         let centre = Pos2::new(180.0, 100.0);
-        let frame = |events, hover, orbiting| {
+        let frame = |events, covered: bool, orbiting| {
             let mut picked = None;
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))),
@@ -539,7 +578,7 @@ mod cube_tests {
                     clip: ui.max_rect(),
                     centre,
                     axes: FRONT,
-                    hover,
+                    hover: view_pointer(ui, ui.max_rect(), true).filter(|_| !covered),
                     orbiting,
                     snap_hint: false,
                     home_label: "Home".into(),
@@ -551,17 +590,28 @@ mod cube_tests {
         };
         let cube = Cube::new(&FRONT, centre, CUBE_MIN);
         for at in [centre, cube.home, cube.arrows[0].0] {
-            frame(vec![egui::Event::PointerMoved(at)], Some(at), false);
-            assert_eq!(frame(crate::test_support::pointer(at, true), Some(at), false), None);
+            frame(vec![egui::Event::PointerMoved(at)], false, false);
+            assert_eq!(frame(crate::test_support::pointer(at, true), false, false), None);
             let mut release = crate::test_support::pointer(at, false);
             release.push(egui::Event::PointerGone);
-            assert_eq!(frame(release.clone(), None, false), cube.target(at));
-            frame(crate::test_support::pointer(at, true), Some(at), false);
-            frame(vec![egui::Event::PointerMoved(at + vec2(20.0, 0.0))], None, true);
-            assert_eq!(frame(release.clone(), None, false), None);
-            frame(crate::test_support::pointer(Pos2::ZERO, true), Some(Pos2::ZERO), false);
-            assert_eq!(frame(release, None, false), None);
+            assert_eq!(frame(release.clone(), false, false), cube.target(at));
+            let mut quick = crate::test_support::pointer(at, true);
+            quick.extend(release.clone());
+            assert_eq!(frame(quick.clone(), false, false), cube.target(at));
+            assert_eq!(frame(quick, true, false), None);
+            frame(crate::test_support::pointer(at, true), false, false);
+            assert_eq!(frame(release.clone(), true, false), None);
+            frame(crate::test_support::pointer(at, true), false, false);
+            frame(vec![egui::Event::PointerMoved(at + vec2(20.0, 0.0))], false, true);
+            assert_eq!(frame(release.clone(), false, false), None);
+            frame(crate::test_support::pointer(Pos2::ZERO, true), false, false);
+            assert_eq!(frame(release, false, false), None);
         }
+        let edge = cube.faces[0].centre + vec2(22.0, 0.0);
+        let mut cross = crate::test_support::pointer(edge - vec2(1.0, 0.0), true);
+        cross.extend(crate::test_support::pointer(edge + vec2(1.0, 0.0), false));
+        cross.push(egui::Event::PointerGone);
+        assert_eq!(frame(cross, false, false), None);
     }
 
     /// Looking at the front (from -Y): one face is turned toward the viewer, and its centre is
@@ -672,7 +722,14 @@ fn show_with_layout(ui: &mut egui::Ui, compass: &Compass, touch: bool) -> Option
         for (i, tip) in tips.iter().enumerate() {
             signed_badge(&painter, tip, hovered == Some(i), &t);
         }
-        touch_click(ui, compass, target_at)
+        // Standalone axes also support clients that supply only mouse hover.
+        let release = compass.hover.or_else(|| {
+            if ui.input(|i| i.pointer.hover_pos().is_some()) {
+                return None;
+            }
+            view_pointer(ui, compass.clip, true)
+        });
+        touch_click(ui, compass, release, target_at)
     } else {
         action
     }

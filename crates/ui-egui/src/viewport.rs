@@ -14877,33 +14877,16 @@ fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, focused_v
     }
     crate::scenario::publish_rect("axis_view:outer", outer);
     let orbiting = axis_view_orbit(app, ui, rect, false);
-    let dragging = ui.ctx().dragged_id().is_some() || ui.ctx().drag_stopped_id().is_some();
-    let compass =
-        crate::view_compass::Compass {
-            clip: rect,
-            centre: axis_center(app, rect),
-            axes: view_axes(&app.cam),
-            hover: (!dragging)
-                .then(|| {
-                    ui.input(|i| {
-                        if crate::prefs::TABLET_DEFAULTS && i.pointer.primary_clicked() { i.pointer.interact_pos() } else { i.pointer.hover_pos() }
-                    })
-                })
-                .flatten()
-                .filter(|p| {
-                    ui.is_enabled()
-                        && rect.contains(*p)
-                        && (ui.rect_contains_pointer(rect)
-                            || (crate::prefs::TABLET_DEFAULTS
-                                && ui.input(|i| i.pointer.primary_clicked())
-                                && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())))
-                        && !crate::shell::covered(app, *p)
-                }),
-            orbiting,
-            snap_hint: !app.preferences.free_orbit,
-            home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),
-            turn_around_label: (focused_view && app.preferences.navigator_turn_around).then(|| tr!(app, "ui.navigator_turn_around").to_owned()),
-        };
+    let compass = crate::view_compass::Compass {
+        clip: rect,
+        centre: axis_center(app, rect),
+        axes: view_axes(&app.cam),
+        hover: crate::view_compass::view_pointer(ui, rect, crate::prefs::TABLET_DEFAULTS).filter(|p| !crate::shell::covered(app, *p)),
+        orbiting,
+        snap_hint: !app.preferences.free_orbit,
+        home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),
+        turn_around_label: (focused_view && app.preferences.navigator_turn_around).then(|| tr!(app, "ui.navigator_turn_around").to_owned()),
+    };
     // The compass returns a view action; its drag came from `axis_view_orbit` above. Tablet builds
     // show the turning cube instead of the signed axes.
     let picked = if crate::prefs::TABLET_DEFAULTS {

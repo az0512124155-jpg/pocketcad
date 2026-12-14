@@ -170,13 +170,14 @@ pub fn show<A>(ui: &mut egui::Ui, page: Page<'_, A>) -> Option<A> {
                 FileView::navigation(ui, |ui| {
                     // Keep the current design one tap away on phones. Only move
                     // Back out of the menu when the strip can fit both controls.
-                    let menu_text = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(t.font_button), t.form_ink);
+                    let menu_text = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(t.font_label), t.form_ink);
+                    let menu_width = menu_text.size().x + t.space_24 + t.space_8;
                     let direct = crate::ribbon::TOUCH
-                        && ui.available_width() >= (menu_text.size().x + 190.0).max(254.0)
+                        && ui.available_width() >= menu_width + ui.spacing().item_spacing.x + t.space_8 + crate::ribbon::TOUCH_TARGET
                         && rail.as_ref().is_some_and(|(back, _)| back.is_some());
                     let back = if direct { rail.as_mut().and_then(|(back, _)| back.take()) } else { None };
                     let mut menu = |ui: &mut egui::Ui| {
-                        ui.set_min_width(t.file_nav_width);
+                        ui.set_min_width(t.file_nav_width.min((full.width() - 2.0 * t.space_16).max(0.0)));
                         FileView::navigation(ui, |ui| {
                             if let Some((back, rail)) = rail.take() {
                                 navigation(ui, id, back, rail, escape, &mut chosen);
@@ -190,7 +191,8 @@ pub fn show<A>(ui: &mut egui::Ui, page: Page<'_, A>) -> Option<A> {
                         let mut returned = None;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().interact_size.y = crate::ribbon::TOUCH_TARGET;
-                            crate::compact_dropdown_menu(ui, navigation_id.as_str(), &name, &mut menu);
+                            let dropdown = crate::compact_dropdown_menu(ui, navigation_id.as_str(), &name, &mut menu);
+                            publish(&navigation_id, &dropdown);
                             let room = ui.available_size_before_wrap().x.max(0.0);
                             ui.allocate_ui_with_layout(vec2(room, crate::ribbon::TOUCH_TARGET), egui::Layout::top_down(egui::Align::Min), |ui| {
                                 navigation(ui, id, Some(back), Vec::new(), escape, &mut returned);
@@ -200,7 +202,8 @@ pub fn show<A>(ui: &mut egui::Ui, page: Page<'_, A>) -> Option<A> {
                             chosen = returned;
                         }
                     } else {
-                        crate::dropdown_menu(ui, navigation_id.as_str(), &name, menu);
+                        let dropdown = crate::dropdown_menu(ui, navigation_id.as_str(), &name, menu);
+                        publish(&navigation_id, &dropdown);
                     }
                 });
                 if let Some(body) = body.take() {
@@ -316,12 +319,16 @@ fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, off: &str, on: &str) -
     let label = tr_by_id(if active { on } else { off });
     let font = crate::type_face::semibold(t.font_button);
     let measure = |key| ui.painter().layout_no_wrap(tr_by_id(key).to_owned(), font.clone(), t.form_ink).size().x;
-    let width = (measure(on).max(measure(off)) + 44.0).min(rect.width() * 0.48).max(44.0);
+    let label_width = measure(on).max(measure(off)) + crate::ribbon::TOUCH_TARGET;
+    let icon_only = label_width > rect.width() * 0.48;
+    let width = if icon_only { crate::ribbon::TOUCH_TARGET.min(rect.width()) } else { label_width };
     let button = egui::Rect::from_min_size(egui::pos2(rect.right() - width, rect.top()), vec2(width, rect.height()));
     let heading = egui::Rect::from_min_max(rect.min, egui::pos2((button.left() - t.space_8).max(rect.left()), rect.bottom()));
     let large = crate::type_face::semibold(t.font_start_title);
     let heading_font = if id == "home:more" && ui.painter().layout_no_wrap(title.to_owned(), large.clone(), t.form_ink).size().x <= heading.width() {
         large
+    } else if heading.width() < 132.0 {
+        crate::type_face::semibold(t.font_heading)
     } else {
         crate::type_face::semibold(t.font_intro)
     };
@@ -329,7 +336,8 @@ fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, off: &str, on: &str) -
     let response = ui.interact(button, key, egui::Sense::click());
     let fill = if response.hovered() { t.hover } else { t.file_surface };
     ui.painter().rect(button, t.radius_md, fill, t.tertiary_border(t.file_border), egui::StrokeKind::Inside);
-    let icon = egui::Rect::from_center_size(button.left_center() + vec2(18.0, 0.0), vec2(16.0, 16.0));
+    let icon_at = if icon_only { button.center() } else { button.left_center() + vec2(18.0, 0.0) };
+    let icon = egui::Rect::from_center_size(icon_at, vec2(16.0, 16.0));
     if id == "home:more" && active {
         crate::icons::paint_ink_flipped(ui.painter(), icon, "chevron", t.form_ink);
     } else {
@@ -342,9 +350,11 @@ fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, off: &str, on: &str) -
         };
         crate::icons::paint_ink(ui.painter(), icon, glyph, t.form_ink);
     }
-    let mut caption = button.shrink2(vec2(t.space_8, 0.0));
-    caption.min.x = icon.right() + t.space_6;
-    crate::paint_text(ui, caption, label, font, t.form_ink, false);
+    if !icon_only {
+        let mut caption = button.shrink2(vec2(t.space_8, 0.0));
+        caption.min.x = icon.right() + t.space_6;
+        crate::paint_text(ui, caption, label, font, t.form_ink, false);
+    }
     if response.has_focus() {
         ui.painter().rect_stroke(button, t.radius_md, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
     }
@@ -843,6 +853,23 @@ mod tests {
         assert!(page.contains_rect(solidcraft_ui_registry::rect_of("start:second").unwrap()));
         assert!(solidcraft_ui_registry::handle_at("start:home").is_none(), "the rail folds into the page's menu");
         assert_eq!(solidcraft_ui_registry::handle_at("start:back").is_some(), crate::ribbon::TOUCH, "touch keeps Back visible");
+    }
+
+    #[test]
+    fn split_screen_keeps_navigation_and_back_separate() {
+        if !crate::ribbon::TOUCH {
+            return;
+        }
+        for width in [200.0, 224.0, 260.0, 320.0, 390.0] {
+            let mut drive = Drive::new(egui::vec2(width, 800.0), 1);
+            let page = solidcraft_ui_registry::rect_of("start:page").unwrap();
+            let back = solidcraft_ui_registry::rect_of("start:back").unwrap();
+            let menu = solidcraft_ui_registry::rect_of("start_navigation").unwrap();
+            assert!(page.contains_rect(menu) && page.contains_rect(back));
+            assert!(back.width() >= crate::ribbon::TOUCH_TARGET && back.left() >= menu.right());
+            drive.click("start:back");
+            assert_eq!(drive.chosen, [Picked::Back]);
+        }
     }
 
     #[test]

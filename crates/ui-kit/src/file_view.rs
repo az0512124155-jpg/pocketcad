@@ -289,9 +289,17 @@ impl FileView {
 
     pub fn back_to(ui: &mut Ui, id: &str, template: &str, document: &str, shortcut: &str) -> Response {
         let t = Tokens::get();
-        let (rect, response) = allocate(ui, id, ui.available_width(), t.file_back_height.max(TOUCH_ROW), &template.replace("{name}", document));
+        let label = template.replace("{name}", document);
+        let (rect, response) = allocate(ui, id, ui.available_width(), t.file_back_height.max(TOUCH_ROW), &label);
         if response.hovered() || response.has_focus() {
             ui.painter().rect_filled(rect, t.radius_lg, t.file_rail_hover);
+        }
+        // On a split screen, keep the entire touch target and the accessible label.
+        if crate::ribbon::TOUCH && rect.width() < 88.0 {
+            let icon = Rect::from_center_size(rect.center(), Vec2::splat(t.form_icon_size));
+            crate::icons::paint_ink_mirrored(ui.painter(), icon, "chevron_right", t.file_rail_ink);
+            ui.add_space(t.space_10);
+            return response.backing_on_hover_text(label);
         }
         let inner = rect.shrink2(vec2(t.space_12, 0.0));
         let icon = Rect::from_center_size(pos2(inner.left() + t.form_icon_size / 2.0, inner.center().y), Vec2::splat(t.form_icon_size));
@@ -309,11 +317,16 @@ impl FileView {
             paint_text(ui, key_rect.shrink2(vec2(t.space_4, 0.0)), shortcut, FontId::monospace(t.font_small), t.file_rail_ink, false);
             key_rect
         };
-        let (before, after) = template.split_once("{name}").unwrap_or((template, ""));
+        let (before, after) = if crate::ribbon::TOUCH && rect.width() < 156.0 && !document.is_empty() {
+            ("", "")
+        } else {
+            template.split_once("{name}").unwrap_or((template, ""))
+        };
+        let document = file_title(document);
         let mut job = egui::text::LayoutJob::default();
         for (text, font) in [
             (before, FontId::proportional(t.font_button)),
-            (document, crate::type_face::semibold(t.font_button)),
+            (document.as_ref(), crate::type_face::semibold(t.font_button)),
             (after, FontId::proportional(t.font_button)),
         ] {
             job.append(text, 0.0, egui::TextFormat::simple(font, t.file_rail_ink));
@@ -356,8 +369,9 @@ impl FileView {
         let height = (t.file_tile_height - 2.0 * (t.space_16 - padding)).max(crate::ribbon::TOUCH_TARGET);
         let (rect, response) = allocate(ui, id, width, height, label);
         card(ui, rect, &response, primary);
-        let inner = rect.shrink2(vec2(t.space_16, padding));
-        let icon_size = t.file_tile_icon.min(inner.height()).min(inner.width());
+        let small = compact && rect.width() < 224.0;
+        let inner = rect.shrink2(vec2(if small { t.space_10 } else { t.space_16 }, padding));
+        let icon_size = if small { t.space_24 } else { t.file_tile_icon }.min(inner.height()).min(inner.width()).max(0.0);
         let icon_rect = Rect::from_center_size(pos2(inner.left() + icon_size / 2.0, inner.center().y), Vec2::splat(icon_size));
         icon.into().paint(ui.painter(), icon_rect, if ui.is_enabled() { 1.0 } else { 0.45 });
         let text_rect = Rect::from_min_max(pos2((icon_rect.right() + t.space_14).min(inner.right()), inner.top()), inner.max);
@@ -727,7 +741,7 @@ fn recovery_panel(
 
 /// Apply bidi ordering only while painting. Keep a Latin file extension together,
 /// and leave the stored path, accessible name and search string in reading order.
-fn file_title(title: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn file_title(title: &str) -> std::borrow::Cow<'_, str> {
     use solidcraft_ui_text::bidi;
     if !crate::ribbon::TOUCH || !bidi::has_rtl(title) {
         return std::borrow::Cow::Borrowed(title);
