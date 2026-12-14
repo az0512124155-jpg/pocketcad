@@ -5,8 +5,14 @@ name: PocketCAD native
 
 on:
   push:
-    branches: [main, native-android]
+    branches: [main, native-android, tablet-v6]
   workflow_dispatch:
+    inputs:
+      tester_tools:
+        description: Enable the Pro test switch for internal testing only
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -63,11 +69,13 @@ jobs:
       - name: Build the native library
         # The runner image sets ANDROID_NDK_ROOT (its newest NDK); cargo-ndk reads it.
         env:
+          TESTER_TOOLS: ${{ inputs.tester_tools || false }}
           RUSTFLAGS: -Zhas-thread-local=yes -Ztls-model=global-dynamic
         run: |
           echo "NDK: $ANDROID_NDK_ROOT"
-          # This build is the testers' build (Pro switch in Settings). The store build must drop `--features paywall-test`.
-          cargo +nightly-2026-12-07 ndk -t ${{ matrix.abi }} --platform 29 -o jniLibs build --profile ci -p pocketcad-android --features paywall-test -Zbuild-std=std,panic_abort
+          features=()
+          if [[ "$TESTER_TOOLS" == "true" ]]; then features=(--features paywall-test); fi
+          cargo +nightly-2026-12-07 ndk -t ${{ matrix.abi }} --platform 29 -o jniLibs build --profile ci -p pocketcad-android "${features[@]}" -Zbuild-std=std,panic_abort
           # The Android targets default to emulated TLS (__emutls_get_address, missing at load time).
           if "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --undefined-only jniLibs/${{ matrix.abi }}/*.so | grep -q emutls; then echo "emulated TLS left in the library"; exit 1; fi
           ls -la jniLibs/${{ matrix.abi }}
@@ -97,6 +105,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
+      - name: Verify document handling
+        run: |
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/files-test" android-native/app/src/main/java/app/pocketcad/nativeapp/DesignFiles.java android-native/tests/DesignFilesTest.java
+          java -cp "$RUNNER_TEMP/files-test" app.pocketcad.nativeapp.DesignFilesTest
       - name: Build the APK
         working-directory: android-native
         run: |
@@ -104,6 +116,6 @@ jobs:
           gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: PocketCAD-native-apk
+          name: PocketCAD-native-${{ inputs.tester_tools && 'tester' || 'standard' }}-apk
           path: android-native/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14

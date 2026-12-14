@@ -516,12 +516,65 @@ pub(crate) fn shared_presentation(app: &SolveApp) -> Option<crate::panel_runtime
     })
 }
 
+fn action_layout(width: f32, gap: f32) -> (bool, f32) {
+    let split = width >= 180.0 + gap;
+    let rows = if split { 2.0 } else { 3.0 };
+    (split, rows * TABLET_TARGET + (rows - 1.0) * gap)
+}
+
+fn profile_hint(geometry: bool, solved: bool, profiles: usize, open: usize, untied: usize) -> &'static str {
+    if !solved {
+        "tablet.solve"
+    } else if profiles > 1 {
+        "tablet.choose"
+    } else if profiles == 1 {
+        "tablet.ready"
+    } else if untied > 0 {
+        "tablet.tie"
+    } else if open > 0 {
+        "tablet.close"
+    } else if geometry {
+        "tablet.loop"
+    } else {
+        "tablet.begin"
+    }
+}
+
+#[test]
+fn tablet_actions_keep_extrude_at_all_widths() {
+    for width in 128..=440 {
+        let (split, h) = action_layout(width as f32, 4.0);
+        assert_eq!(split, width >= 184);
+        assert_eq!(h, if split { 92.0 } else { 140.0 });
+    }
+}
+
+#[test]
+fn tablet_hints_prioritize_actual_profiles_and_solver_errors() {
+    assert_eq!(profile_hint(false, true, 0, 0, 0), "tablet.begin");
+    assert_eq!(profile_hint(true, true, 0, 2, 0), "tablet.close");
+    assert_eq!(profile_hint(true, true, 0, 2, 2), "tablet.tie");
+    assert_eq!(profile_hint(true, true, 1, 2, 0), "tablet.ready");
+    assert_eq!(profile_hint(true, true, 2, 0, 0), "tablet.choose");
+    assert_eq!(profile_hint(true, false, 1, 0, 0), "tablet.solve");
+}
+
 /// The primary action is laid out before any tool-dependent content or scrolling.
-fn tablet_sketch_actions(ui: &mut egui::Ui, tool_out: bool) -> (bool, bool, bool) {
+fn tablet_sketch_actions(ui: &mut egui::Ui, tool_out: bool, can_push: bool) -> (bool, bool, bool, bool) {
     use crate::ui_kit::{Button, button_at};
     let t = Tokens::get();
-    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TABLET_TARGET * 2.0 + t.space_4), egui::Sense::hover());
-    let finish_rect = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), TABLET_TARGET));
+    let (split, height) = action_layout(ui.available_width(), t.space_4);
+    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let half = (area.width() - t.space_4) / 2.0;
+    let finish_rect = egui::Rect::from_min_size(area.min, egui::vec2(if split { half } else { area.width() }, TABLET_TARGET));
+    let push = {
+        let offset = if split { egui::vec2(half + t.space_4, 0.0) } else { egui::vec2(0.0, TABLET_TARGET + t.space_4) };
+        let rect = finish_rect.translate(offset);
+        let button = button_at(ui, "finish_extrude", rect, solidcraft_ui_text::tr_label("Extrude"), Button::Enabled(can_push));
+        crate::panel_runtime::register_content_focus(ui.ctx(), &button);
+        crate::scenario::publish_target("sketch_palette:extrude", button.rect);
+        button.clicked()
+    };
     let finish = button_at(ui, "finish_sketch", finish_rect, tr!("ui.finish_sketch"), Button::Primary);
     let width = (area.width() - t.space_4) / 2.0;
     let y = area.bottom() - TABLET_TARGET;
@@ -534,7 +587,33 @@ fn tablet_sketch_actions(ui: &mut egui::Ui, tool_out: bool) -> (bool, bool, bool
         crate::scenario::publish_rect(name, response.rect);
         crate::scenario::publish_handle(name, response.rect.center());
     }
-    (finish.clicked(), cancel.clicked(), done.clicked())
+    (finish.clicked(), cancel.clicked(), done.clicked(), push)
+}
+
+fn extrusion_source(app: &SolveApp) -> Option<u64> {
+    let id = app.session.active_sketch?;
+    if app.inline_sketch.is_some() || app.dialog.is_some() || app.session.sketch_restore_marker().is_some() {
+        return None;
+    }
+    let world = crate::open_meshing::session_world(&app.session);
+    let sketch = world.sketch(id)?;
+    (sketch.report.shown_ok() && !sketch.profiles.is_empty()).then_some(id)
+}
+
+fn finish_into_extrude(app: &mut SolveApp, sketch: u64) {
+    if extrusion_source(app) != Some(sketch) {
+        return;
+    }
+    app.finish_sketch();
+    if app.session.active_sketch.is_some() || app.dialog.is_some() {
+        return;
+    }
+    // Finish may commit a pending spline. Only preselect an unambiguous region.
+    let count = app.session.world_state().ok().and_then(|s| s.sketch(sketch).map(|s| s.profiles.len())).unwrap_or_default();
+    if count > 0 {
+        app.session.selection = if count == 1 { vec![Sel::Profile { sketch, index: 0 }] } else { Vec::new() };
+        app.start("solid.extrude");
+    }
 }
 
 fn tablet_tool_button(ui: &mut egui::Ui, choice: &crate::ui_kit::ToolChoice<'_>, selected: bool) -> egui::Response {
@@ -605,7 +684,12 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     let tablet = crate::prefs::TABLET_DEFAULTS;
     let actions_top = ui.cursor().top();
     if tablet {
-        let (finish, cancel, done) = tablet_sketch_actions(ui, app.tool.is_some());
+        let source = extrusion_source(app);
+        let (finish, cancel, done, push) = tablet_sketch_actions(ui, app.tool.is_some(), source.is_some());
+        if push && let Some(id) = source {
+            finish_into_extrude(app, id);
+            return;
+        }
         if finish {
             app.finish_sketch();
             return;
@@ -644,7 +728,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
         return;
     }
-    let (opts, remaining, solved, total, geometry, open_ends, untied_ends) = {
+    let (opts, remaining, solved, total, geometry, open_ends, untied_ends, profile_count) = {
         let Some(active) = app.session.active_sketch else { return };
         let st = crate::open_meshing::session_world(&app.session);
         let Some(ss) = st.sketch(active) else { return };
@@ -656,6 +740,7 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             has_geometry(&ss.sketch),
             ss.ends.open.len(),
             ss.ends.untied.len(),
+            ss.profiles.len(),
         )
     };
     let is_fully_constrained = remaining == 0 && solved && geometry;
@@ -772,10 +857,32 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui.separator();
         }
         if tablet {
-            let commands = ["sketch.line", "sketch.rectangle.two_point", "sketch.circle.center", "sketch.dimension"];
+            let commands = [
+                "sketch.line",
+                "sketch.rectangle.two_point",
+                "sketch.circle.center",
+                "sketch.dimension",
+                "sketch.arc.three_point",
+                "sketch.trim",
+                "sketch.offset",
+                "sketch.fillet",
+            ];
+
             let current = app.tool.as_ref().map_or("", |tool| tool.cmd);
             let common = tool_choices(app, &commands);
             start = draw_tool_choices(ui, None, current, &common);
+            if !opts.three_d && app.inline_sketch.is_none() && app.dialog.is_none() && app.session.sketch_restore_marker().is_none() {
+                let hint = profile_hint(geometry, solved, profile_count, open_ends, untied_ends);
+                let color = if !solved {
+                    t.warning
+                } else if profile_count > 0 {
+                    t.accent
+                } else {
+                    t.text_dim
+                };
+                ui.add_space(t.space_6);
+                ui.label(egui::RichText::new(solidcraft_ui_text::tr_by_id(hint)).size(t.font_label).color(color));
+            }
             ui.add_space(t.space_6);
         }
         let report_style = if is_fully_constrained {
@@ -1323,12 +1430,32 @@ mod tests {
     }
 
     #[test]
+    fn tablet_extrude_requires_closed_geometry_and_only_picks_a_unique_profile() {
+        for n in 1..=2 {
+            let mut h = crate::scenario::Harness::new();
+            h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+            h.settle();
+            assert_eq!(extrusion_source(&h.app), None);
+            for i in 0..n {
+                h.app.run("sketch.rectangle.two_point", json!({"p0":[i*20,0],"p1":[i*20+10,10]})).unwrap();
+            }
+            h.settle();
+            let id = extrusion_source(&h.app).unwrap();
+            finish_into_extrude(&mut h.app, id);
+            h.frames(3);
+            let d = h.app.dialog.as_ref().unwrap();
+            assert!(matches!(d.kind, crate::dialogs::Kind::Extrude { .. }));
+            assert_eq!(d.inputs[0].items.len(), usize::from(n == 1));
+        }
+    }
+
+    #[test]
     fn tablet_finish_sketch_stays_put_as_tool_options_grow() {
         let ctx = egui::Context::default();
         let frame = |tool_out, body_height| {
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(270.0);
-                tablet_sketch_actions(ui, tool_out);
+                tablet_sketch_actions(ui, tool_out, true);
                 ui.add_space(body_height);
             });
             crate::scenario::rect_of("sketch_palette:finish").expect("Finish Sketch in the tablet action row")

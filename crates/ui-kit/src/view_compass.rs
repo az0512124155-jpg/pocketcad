@@ -262,7 +262,7 @@ pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
 }
 
 /// Half the cube's edge on screen, in points.
-const CUBE_HALF: f32 = 20.0;
+const CUBE_HALF: f32 = 43.0;
 
 /// The faces a cube navigator can show: its axis name and outward normal.
 const CUBE_FACES: [(&str, [f64; 3]); 6] = [
@@ -304,7 +304,7 @@ fn cube_faces(axes: &ViewAxes, c: Pos2) -> Vec<CubeFace> {
     };
     CUBE_FACES
         .iter()
-        .filter(|(_, n)| axes.pose(*n).1 > 0.0)
+        .filter(|(_, n)| axes.pose(*n).1 > 0.0001)
         .map(|&(name, normal)| {
             let corners = face_corners(normal).map(screen);
             CubeFace { name, normal, corners, centre: screen(normal) }
@@ -335,31 +335,84 @@ fn inside_quad(q: &[Pos2; 4], p: Pos2) -> bool {
 pub fn show_cube(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
     let t = Tokens::get();
     let c = compass.centre;
-    let [home, _] = chip_rects(c, true);
+    let home = c + vec2(-66.0, -63.0);
     let painter = ui.painter_at(compass.clip);
-    painter.circle(c, RADIUS, t.overlay.gamma_multiply(if compass.hover.is_some() { 1.0 } else { 0.35 }), Stroke::new(1.0, t.border.gamma_multiply(0.75)));
     let faces = cube_faces(&compass.axes, c);
     let hover = compass.hover.filter(|_| !compass.orbiting);
-    let hovered = hover.and_then(|p| faces.iter().position(|f| inside_quad(&f.corners, p)));
-    for (i, face) in faces.iter().enumerate() {
-        let fill = if hovered == Some(i) { t.accent_soft } else { t.panel };
-        painter.add(egui::Shape::convex_polygon(face.corners.to_vec(), fill, Stroke::new(1.0, t.border)));
-        painter.text(face.centre, egui::Align2::CENTER_CENTER, face.name, egui::FontId::proportional(12.0), t.text);
+    let mut target = None;
+    let straight = faces.len() == 1;
+    for face in &faces {
+        let hot = hover.is_some_and(|p| inside_quad(&face.corners, p));
+        if hot {
+            target = Some(ViewAction::Snap { axis: face.name, direction: face.normal });
+        }
+        let (label, shade) = match face.name {
+            "+Z" => ("Top", 0.0),
+            "-Z" => ("Bottom", 0.08),
+            "-Y" => ("Front", 0.10),
+            "+Y" => ("Back", 0.10),
+            "+X" => ("Right", 0.19),
+            _ => ("Left", 0.19),
+        };
+        let tint = |k: f32| {
+            egui::Color32::from_rgb(
+                egui::lerp(t.panel.r() as f32..=t.text.r() as f32, k) as u8,
+                egui::lerp(t.panel.g() as f32..=t.text.g() as f32, k) as u8,
+                egui::lerp(t.panel.b() as f32..=t.text.b() as f32, k) as u8,
+            )
+        };
+        let fill = if hot { t.accent_soft } else { tint(shade) };
+        painter.add(egui::Shape::convex_polygon(face.corners.to_vec(), fill, Stroke::new(1.4, tint(0.46))));
+        let depth = compass.axes.pose(face.normal).1;
+        if depth > 0.23 {
+            let title = if depth < 0.45 { face.name } else { label };
+            let size = if straight {
+                19.0
+            } else if title.len() > 4 {
+                13.0
+            } else {
+                15.0
+            };
+            painter.text(face.centre, egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(size), t.text);
+            if depth > 0.52 {
+                let y = if straight { 17.0 } else { 11.0 };
+                painter.line_segment([face.centre + vec2(-8.0, y), face.centre + vec2(8.0, y)], Stroke::new(2.5, axis_color(&t, face.normal)));
+            }
+        }
         solidcraft_ui_registry::publish_handle(&format!("axis_view:{}", face.name), face.centre);
     }
-    painter.circle(home.center(), 12.0, t.overlay.gamma_multiply(0.5), Stroke::new(1.0, t.border));
-    crate::icons::paint_icon(&painter, Rect::from_center_size(home.center(), vec2(18.0, 18.0)), "home", f32::from(t.icon.a()) / 255.0);
-    if hover.is_some_and(|p| home.contains(p)) || hovered.is_some() {
+    // In a square-on view the four adjacent faces are edge-on. Project their
+    // normals so each arrow still points to the correct view after a roll.
+    if straight {
+        for (axis, direction) in CUBE_FACES {
+            let ([x, y], depth) = compass.axes.pose(direction);
+            if depth.abs() > 0.0001 {
+                continue;
+            }
+            let v = vec2(x as f32, y as f32);
+            let side = vec2(-v.y, v.x);
+            let at = c + v * 66.0;
+            let hot = hover.is_some_and(|p| p.distance(at) <= 22.0);
+            if hot {
+                target = Some(ViewAction::Snap { axis, direction });
+            }
+            painter.circle(at, 16.0, if hot { t.accent_soft } else { t.panel }, Stroke::new(1.0, t.border));
+            let tip = at + v * 3.0;
+            for sign in [-1.0, 1.0] {
+                painter.line_segment([tip, at - v * 3.0 + side * (sign * 6.0)], Stroke::new(2.4, t.text));
+            }
+        }
+    }
+    let home_hot = hover.is_some_and(|p| p.distance(home) <= 22.0);
+    painter.circle(home, 18.0, if home_hot { t.accent_soft } else { t.panel }, Stroke::new(1.2, t.border));
+    crate::icons::paint_icon(&painter, Rect::from_center_size(home, vec2(22.0, 22.0)), "home", f32::from(t.icon.a()) / 255.0);
+    if home_hot {
+        target = Some(ViewAction::Home);
+    }
+    if target.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if !ui.input(|i| i.pointer.primary_clicked()) {
-        return None;
-    }
-    let p = hover?;
-    if home.contains(p) {
-        return Some(ViewAction::Home);
-    }
-    hovered.and_then(|i| faces.get(i)).map(|face| ViewAction::Snap { axis: face.name, direction: face.normal })
+    if ui.input(|i| i.pointer.primary_clicked()) { target } else { None }
 }
 
 #[cfg(test)]

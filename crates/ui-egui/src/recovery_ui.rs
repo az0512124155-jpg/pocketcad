@@ -98,7 +98,8 @@ impl RecordWriter {
 const COPY_RETRY: Duration = Duration::from_secs(30);
 /// Copies after changes start at most this often: a drag or a scrub that changes the design on
 /// every frame writes a copy every so often, not one after another.
-const COPY_GAP: Duration = Duration::from_millis(200);
+// Limit repeated full-design writes during a continuous stylus drag on Android.
+const COPY_GAP: Duration = if cfg!(target_os = "android") { Duration::from_secs(2) } else { Duration::from_millis(200) };
 /// A running app rewrites its record at least this often ([`recovery::prune_open_designs`]).
 const RECORD_REFRESH: Duration = Duration::from_secs(86_400);
 /// A record that failed to write is sent again after this long.

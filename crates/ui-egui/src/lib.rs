@@ -118,7 +118,6 @@ mod dimension_create_ui_tests;
 #[cfg(test)]
 mod dock_dialog_ui_tests;
 pub mod documents;
-pub mod entitlement;
 pub mod drag_extrude;
 pub mod drag_snap;
 pub mod easyprint_ui;
@@ -126,6 +125,7 @@ pub mod edit_clipboard;
 pub mod edit_in_place;
 pub mod end_plate_canvas;
 mod end_plate_geom;
+pub mod entitlement;
 mod feature_edit;
 mod finish_field;
 #[cfg(test)]
@@ -777,6 +777,9 @@ pub struct Services {
     /// The system keychain, for API agents' keys; None: keys can't be stored.
     pub secrets: Option<std::sync::Arc<dyn agent_chat::backend::Secrets>>,
     pub show_in_folder: Option<Box<dyn Fn(&str)>>,
+    /// Show Android's app-local designs and exports for copying to a user-selected location.
+    #[cfg(target_os = "android")]
+    pub saved_files: Option<Box<dyn Fn() -> Option<FilePickerFuture>>>,
     /// Where the ticket server's sign-in is kept: the system keyring (the browser's storage on
     /// the web). Never a plain file.
     pub ticket_secrets: Option<std::sync::Arc<dyn agent_chat::backend::Secrets>>,

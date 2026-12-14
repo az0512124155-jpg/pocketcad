@@ -620,6 +620,60 @@ impl Menu {
         }
         output
     }
+    /// A held face uses the full four quadrants, without the desktop flyout.
+    pub fn face_ring(ctx: &Context, id: Id, at: Pos2, slots: &[Item; 4], just_opened: bool) -> MenuOutput {
+        let center = Self::marking_center(at, ctx.content_rect());
+        let bounds = Rect::from_center_size(center, Vec2::splat(2.0 * (crate::RADIAL_RADIUS + Tokens::get().space_4)));
+        let (point, click, escape) =
+            ctx.input(|i| (i.pointer.interact_pos().or(i.pointer.hover_pos()), i.pointer.primary_clicked(), i.key_pressed(egui::Key::Escape)));
+        let offset = point.map(|p| p - center);
+        let hot = offset.filter(|v| (56.0..=crate::RADIAL_RADIUS).contains(&v.length())).map(|v| {
+            if v.x.abs() > v.y.abs() {
+                if v.x > 0.0 { 1 } else { 3 }
+            } else if v.y > 0.0 {
+                2
+            } else {
+                0
+            }
+        });
+        let mut picked = None;
+        Container::new(ctx, Surface::Popup)
+            .area(id.with("face-ring"))
+            .kind(egui::UiKind::Menu)
+            .fixed_pos(bounds.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let _ = ui.allocate_exact_size(bounds.size(), Sense::hover());
+                picked = crate::radial::ring(ui, center, slots, hot, std::f32::consts::FRAC_PI_2);
+            });
+        let key = id.with("face-ring-hold");
+        let (down, released, cancelled) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.multi_touch().is_some() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. })),
+            )
+        });
+        let initial = if just_opened { down } else { ctx.data(|d| d.get_temp::<bool>(key).unwrap_or(false)) };
+        ctx.data_mut(|d| d.insert_temp(key, initial && down));
+        if initial || just_opened {
+            picked = None;
+        }
+        if initial
+            && released
+            && point.is_some_and(|p| p.distance(at) > 22.0)
+            && let (Some(k), Some(v)) = (hot, offset)
+            && crate::radial::contains(k, v, std::f32::consts::FRAC_PI_2)
+        {
+            picked = slots.get(k).filter(|item| item.enabled).cloned();
+        }
+        if cancelled || escape {
+            picked = None;
+        }
+        let close = cancelled || escape || picked.is_some() || (!initial && !just_opened && click && hot.is_none());
+        MenuOutput { picked, close, open: !close, rect: Some(bounds), inside: hot.is_some(), ..Default::default() }
+    }
+
     pub fn is_open(ctx: &Context, id: Id) -> bool {
         let key = state_id(ctx, id);
         let frame = ctx.cumulative_frame_nr();

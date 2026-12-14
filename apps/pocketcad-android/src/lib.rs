@@ -53,13 +53,15 @@ fn android_main(app: AndroidApp) {
         let base = create.device_descriptor.clone();
         create.device_descriptor = std::sync::Arc::new(move |adapter| solidcraft_viewport_gpu::window_device_request(adapter, base(adapter)));
     }
-    let started = eframe::run_native("PocketCAD", options, Box::new(move |cc| Ok(Box::new(Pocket::new(cc, files, picker_app)) as Box<dyn eframe::App>)));
+    let started =
+        eframe::run_native("PocketCAD", options, Box::new(move |cc| Ok(Box::new(Pocket::new(cc, files, picker_app)) as Box<dyn eframe::App>)));
     if let Err(e) = started {
         log::error!("PocketCAD could not start: {e}");
     }
 }
 
 struct Pocket {
+    window: AndroidApp,
     app: SolveApp,
     save_error: Rc<RefCell<Option<String>>>,
     /// The focused field for which the user has opened the soft keyboard.
@@ -77,11 +79,20 @@ impl Pocket {
         let mut services = Services::default();
         // Open, Import and New drawing use Android's picker (PocketActivity); Save and Export write
         // into the app's folder (task E).
+        let files_app_data = picker_app.internal_data_path();
+        let window = picker_app.clone();
+        let save_app = picker_app.clone();
+        let files_app = picker_app.clone();
+        let files_ctx = cc.egui_ctx.clone();
+        services.saved_files = Some(Box::new(move || -> Option<FilePickerFuture> {
+            launch_picker(&files_app, Picker::Saved)?;
+            Some(Box::pin(PickFuture { app: files_app.clone(), ctx: files_ctx.clone() }))
+        }));
         let open_ctx = cc.egui_ctx.clone();
         services.agent_http = Some(Arc::new(http::agent_http));
         services.pick_open = Some(Box::new(move |_filters: &[OpenFilter]| -> FilePickerFuture {
             // shortcut: the picker ignores the extension filters and accepts any file, the app checks the type, a later pass can pass MIME types.
-            if launch_picker(&picker_app).is_none() {
+            if launch_picker(&picker_app, Picker::Open).is_none() {
                 return Box::pin(std::future::ready(None));
             }
             Box::pin(PickFuture { app: picker_app.clone(), ctx: open_ctx.clone() })
@@ -90,22 +101,47 @@ impl Pocket {
         let picker_error = Rc::clone(&save_error);
         let ctx = cc.egui_ctx.clone();
         services.pick_save = Some(Box::new(move |name: &str, exts: &[&str]| -> FilePickerFuture {
-            // The SDF folder picker is the only save action with no extension filter.
-            let path = match save_name::choose(&files, name, exts.is_empty()) {
-                Ok(path) => Some(path),
-                Err(error) => {
-                    let message = format!("Cannot save: {error}");
-                    log::error!("PocketCAD: {message}");
-                    *picker_error.borrow_mut() = Some(message);
-                    ctx.request_repaint();
-                    None
+            // A folder export has no file extension. Keep its existing folder naming rules.
+            let folder = exts.is_empty();
+            let dirs = files.clone();
+            let error = Rc::clone(&picker_error);
+            let ctx = ctx.clone();
+            let host = save_app.clone();
+            let suggestion = name.to_owned();
+            Box::pin(async move {
+                let chosen = if folder {
+                    suggestion
+                } else {
+                    if launch_picker(&host, Picker::Name(&suggestion)).is_none() {
+                        *error.borrow_mut() = Some("Cannot open the save dialog".to_owned());
+                        ctx.request_repaint();
+                        return None;
+                    }
+                    PickFuture { app: host, ctx: ctx.clone() }.await?
+                };
+                match save_name::choose(&dirs, &chosen, folder) {
+                    Ok(path) => Some(path),
+                    Err(reason) => {
+                        *error.borrow_mut() = Some(format!("Cannot save: {reason}"));
+                        ctx.request_repaint();
+                        None
+                    }
                 }
-            };
-            Box::pin(std::future::ready(path))
+            })
         }));
         let mut app = SolveApp::new(Session::default(), services);
         if let Some(prefs) = cc.storage.and_then(|s| solidcraft_ui_egui::prefs::stored(|k| s.get_string(k))) {
             app.load_prefs(&prefs);
+        }
+        // App-private recovery snapshots are independent of both the original and the export folder.
+        if let Some(data) = files_app_data {
+            let dir = data.join("recovery");
+            solidcraft_ui_egui::recovery_ui::start(&mut app, &dir, Duration::MAX);
+            solidcraft_ui_egui::prefs::set_autosave(&mut app);
+            if let Some(saver) = app.autosave.as_mut() {
+                saver.keep_current = true;
+                solidcraft_engine::recovery::prune_open_designs(&dir);
+            }
         }
         match &cc.wgpu_render_state {
             Some(rs) => install_viewport(&mut app, rs),
@@ -113,19 +149,44 @@ impl Pocket {
         }
         // The empty design takes Units of new designs, as in the other apps.
         solidcraft_ui_egui::prefs::apply_new_design(&mut app);
-        Self { app, save_error, keyboard_field: None, ctx: cc.egui_ctx.clone(), pointers: touch::PointerReader::default() }
+        Self { window, app, save_error, keyboard_field: None, ctx: cc.egui_ctx.clone(), pointers: touch::PointerReader::default() }
     }
 }
 
-/// Starts `PocketActivity.pickFile()` on the Java side. None if the call failed.
+impl Drop for Pocket {
+    fn drop(&mut self) {
+        solidcraft_ui_egui::save_job::tick(&mut self.app, true);
+        let lost = solidcraft_ui_egui::recovery_ui::close(&mut self.app);
+        if !lost.is_empty() {
+            log::error!("Recovery could not retain {} design(s)", lost.len());
+        }
+    }
+}
+
+enum Picker<'a> {
+    Open,
+    Saved,
+    Name(&'a str),
+}
+
+/// Launch the requested Java file flow. None if the call failed.
 #[allow(unsafe_code)]
-fn launch_picker(app: &AndroidApp) -> Option<()> {
+fn launch_picker(app: &AndroidApp, picker: Picker<'_>) -> Option<()> {
     // SAFETY: the VM and activity pointers come from the running NativeActivity and stay valid.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
     vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         // SAFETY: the activity reference is the live NativeActivity object.
         let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-        env.call_method(&activity, jni_str!("pickFile"), jni_sig!("()V"), &[])?;
+        match picker {
+            Picker::Name(name) => {
+                let label = env.new_string(name)?;
+                env.call_method(&activity, jni_str!("saveName"), jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&label)])?;
+            }
+            Picker::Open | Picker::Saved => {
+                let method = if matches!(picker, Picker::Saved) { jni_str!("savedFiles") } else { jni_str!("pickFile") };
+                env.call_method(&activity, method, jni_sig!("()V"), &[])?;
+            }
+        }
         Ok(())
     })
     .ok()
@@ -199,6 +260,13 @@ impl eframe::App for Pocket {
         None
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // NativeActivity can give Vulkan the entire surface even with decor fitting enabled.
+        // Keep pointer coordinates in surface space. Only the layout bounds are inset.
+        if let Some(screen) = raw.screen_rect {
+            let bounds = self.window.content_rect();
+            let scale = raw.viewport().native_pixels_per_point.map_or_else(|| ctx.pixels_per_point(), |dpi| dpi * ctx.zoom_factor());
+            raw.safe_area_insets = Some(touch::safe_area(screen.size(), scale, [bounds.left, bounds.top, bounds.right, bounds.bottom]));
+        }
         touch::cancel_pointer(ctx, raw);
         self.app.raw_input_hook_with_input(ctx, raw, self.pointers.take());
     }

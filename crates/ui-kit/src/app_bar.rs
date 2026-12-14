@@ -790,6 +790,30 @@ pub fn chip_width(ctx: &egui::Context, label: Option<&str>) -> f32 {
     })
 }
 
+/// A compact painted surface inside a full-height tap target.
+pub fn touch_search(ui: &mut egui::Ui, rect: Rect, open: bool) -> egui::Response {
+    let t = Tokens::get();
+    let label = solidcraft_ui_text::tr_label("Search commands");
+    let response = ui.interact(rect, ui.scope_id().with("touch_search"), Sense::click());
+    let caption = (rect.width() > ITEM_HEIGHT + 1.0).then_some(label);
+    let face = rect.shrink2(vec2(0.0, t.space_4));
+    let ink = t.text;
+    let fill = if open {
+        t.accent_soft
+    } else if response.hovered() {
+        t.hover
+    } else {
+        t.panel
+    };
+    paint_chip_with_ink(ui, face, fill, ink, "zoom", caption, 0.0, 0.0);
+    ui.painter().rect_stroke(face, ITEM_PILL_RADIUS, Stroke::new(1.0, if open { t.accent } else { t.border }), egui::StrokeKind::Inside);
+    if response.has_focus() {
+        paint_focus(ui.painter(), face, ITEM_PILL_RADIUS);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(label)
+}
+
 /// One application-bar chip (the link pills and Update draw through this one painter): a flat
 /// capsule `PILL_HEIGHT` tall in `fill`, lightened by `lift` (0 to 1, its hover), with `icon` in
 /// the bar's ink at the left and `label` in the semibold label font beside it, ending `trailing`
@@ -985,7 +1009,13 @@ fn pill(ui: &mut egui::Ui, bar: Rect, rect: Rect, p: &Pill, h: &Handles, actions
     let x_rect = pill_close(rect);
     let main = Rect::from_min_max(rect.min, pos2(x_rect.left(), rect.bottom()));
     // Touch builds: the 20 pt capsule and its × take a 44 pt hit area (the bar is 48 pt tall).
-    let hit = |r: Rect| if crate::ribbon::TOUCH { Rect::from_center_size(r.center(), vec2(r.width().max(crate::ribbon::TOUCH_TARGET), crate::ribbon::TOUCH_TARGET)) } else { r };
+    let hit = |r: Rect| {
+        if crate::ribbon::TOUCH {
+            Rect::from_center_size(r.center(), vec2(r.width().max(crate::ribbon::TOUCH_TARGET), crate::ribbon::TOUCH_TARGET))
+        } else {
+            r
+        }
+    };
     let main_resp = ui.interact(hit(main), ui.scope_id().with(("sc_pill", p.id)), Sense::click_and_drag());
     let x_resp = ui.interact(hit(x_rect), ui.scope_id().with(("sc_pill_hide", p.id)), Sense::click());
     main_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, p.name));
@@ -1075,7 +1105,12 @@ pub fn show_with_offers(ui: &mut egui::Ui, data: &AppBar, bar: Rect, content: Re
         report_icon_only: data.report.icon_only,
         pills: data.pills.iter().map(|p| pill_width(ui.ctx(), p)).collect(),
         search: data.search.then(|| {
-            let width = if crate::ribbon::TOUCH { ITEM_HEIGHT } else { crate::CommandSearch::closed_width(ui.ctx(), data.search_shortcut) };
+            // The layout already falls back to a square before crowding document tabs.
+            let width = if crate::ribbon::TOUCH {
+                chip_width(ui.ctx(), Some(solidcraft_ui_text::tr_label("Search commands"))).ceil().clamp(ITEM_HEIGHT, 210.0)
+            } else {
+                crate::CommandSearch::closed_width(ui.ctx(), data.search_shortcut)
+            };
             (width, ITEM_HEIGHT)
         }),
         assistant: data.assistant,

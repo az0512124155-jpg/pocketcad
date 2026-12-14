@@ -214,6 +214,25 @@ impl SolveApp {
         self.begin_picker(|services| services.pick_folder.as_ref().map(|pick| pick(current)), Box::new(complete));
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn pick_saved_file(&mut self) {
+        if self.file_picker_busy() {
+            return;
+        }
+        self.begin_picker(
+            |services| services.saved_files.as_ref().and_then(|pick| pick()),
+            Box::new(|app, path| {
+                if let Some(path) = path {
+                    if app.session.path.as_deref() == Some(path.as_str()) {
+                        app.home.open = false;
+                    } else {
+                        app.open_chosen_file(&path);
+                    }
+                }
+            }),
+        );
+    }
+
     fn begin_picker(&mut self, open: impl FnOnce(&crate::Services) -> Option<FilePickerFuture>, complete: Completion) {
         let mut future = match guard_picker(|| open(&self.services)) {
             Ok(Some(future)) => future,

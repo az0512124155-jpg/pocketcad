@@ -1,0 +1,10 @@
+{
+  "ar": {"pocketcad.hide_labels": "إخفاء الأسماء", "pocketcad.show_labels": "عرض الأسماء"},
+  "de": {"pocketcad.hide_labels": "Namen ausblenden", "pocketcad.show_labels": "Namen anzeigen"},
+  "en": {"pocketcad.hide_labels": "Hide labels", "pocketcad.show_labels": "Show labels"},
+  "he": {"pocketcad.hide_labels": "הסתר שמות כלים", "pocketcad.show_labels": "הצג שמות כלים"},
+  "ja": {"pocketcad.hide_labels": "ラベルを隠す", "pocketcad.show_labels": "ラベルを表示"},
+  "ko": {"pocketcad.hide_labels": "레이블 숨기기", "pocketcad.show_labels": "레이블 표시"},
+  "vi": {"pocketcad.hide_labels": "Ẩn nhãn", "pocketcad.show_labels": "Hiện nhãn"},
+  "zh": {"pocketcad.hide_labels": "隐藏标签", "pocketcad.show_labels": "显示标签"}
+}

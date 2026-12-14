@@ -111,7 +111,8 @@ impl FileView {
     pub fn content<R>(ui: &mut Ui, narrow: bool, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         let t = Tokens::get();
         let inset = if narrow { t.space_16 } else { t.file_content_inset_x };
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(inset as i8, t.file_content_inset_y as i8)).show(ui, add)
+        let vertical = if narrow && crate::ribbon::TOUCH { t.space_12 } else { t.file_content_inset_y };
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(inset as i8, vertical as i8)).show(ui, add)
     }
 
     pub fn subtitle(ui: &mut Ui, text: &str) {
@@ -240,7 +241,9 @@ impl FileView {
         let t = Tokens::get();
         crate::Container::show_backing(
             ui,
-            egui::Frame::NONE.fill(t.file_rail).inner_margin(egui::Margin::symmetric(t.space_10 as i8, t.space_14 as i8)),
+            egui::Frame::NONE
+                .fill(t.file_rail)
+                .inner_margin(egui::Margin::symmetric(t.space_10 as i8, if crate::ribbon::TOUCH { t.space_6 } else { t.space_14 } as i8)),
             |ui| {
                 ui.spacing_mut().item_spacing.y = t.space_2;
                 add(ui)
@@ -343,9 +346,14 @@ impl FileView {
 
     pub fn action_tile<'a>(ui: &mut Ui, id: &str, width: f32, icon: impl Into<Icon<'a>>, label: &str, subtitle: &str, primary: bool) -> Response {
         let t = Tokens::get();
-        let (rect, response) = allocate(ui, id, width, t.file_tile_height, label);
+        // On phones these are stacked. Keep the same room for the two-line hint
+        // while taking the extra vertical padding out of each tile.
+        let compact = crate::ribbon::TOUCH && ui.ctx().content_rect().width() < 540.0;
+        let padding = if compact { t.space_6 } else { t.space_16 };
+        let height = (t.file_tile_height - 2.0 * (t.space_16 - padding)).max(crate::ribbon::TOUCH_TARGET);
+        let (rect, response) = allocate(ui, id, width, height, label);
         card(ui, rect, &response, primary);
-        let inner = rect.shrink(t.space_16);
+        let inner = rect.shrink2(vec2(t.space_16, padding));
         let icon_size = t.file_tile_icon.min(inner.height()).min(inner.width());
         let icon_rect = Rect::from_center_size(pos2(inner.left() + icon_size / 2.0, inner.center().y), Vec2::splat(icon_size));
         icon.into().paint(ui.painter(), icon_rect, if ui.is_enabled() { 1.0 } else { 0.45 });
@@ -365,7 +373,61 @@ impl FileView {
         response.backing_on_hover_text(format!("{label}\n{subtitle}"))
     }
 
+    fn recent_preview(ui: &mut Ui, response: &Response, preview: Rect, row: &RecentRow<'_>) {
+        let t = Tokens::get();
+        let lit = response.hovered() || response.has_focus();
+        crate::file_preview(ui, response.id.with("preview"), preview, row.thumbnail, lit, 1.0);
+        if row.thumbnail.is_none() {
+            // A design whose picture could not be made shows a fainter box, so it reads as "no
+            // preview" rather than as one still being drawn.
+            let opacity = if row.thumbnail_failed { 0.4 } else { 1.0 };
+            crate::icons::paint_accented(
+                ui.painter(),
+                Rect::from_center_size(preview.center(), Vec2::splat(t.space_24.min(preview.height()))),
+                "box",
+                None,
+                opacity,
+            );
+        }
+    }
+
+    pub(crate) fn recent_actions_rect(rect: Rect, gallery: bool) -> Rect {
+        let side = crate::ribbon::TOUCH_TARGET;
+        let gap = Tokens::get().space_8;
+        let y = if gallery { rect.bottom() - gap - side } else { rect.center().y - side / 2.0 };
+        Rect::from_min_size(pos2(rect.right() - gap - side, y), Vec2::splat(side)).intersect(rect)
+    }
+
+    /// A tablet gallery item keeps its dimensions when the asynchronous preview arrives.
+    pub(crate) fn recent_card(ui: &mut Ui, id: &str, width: f32, row: RecentRow<'_>, more: bool) -> Response {
+        let t = Tokens::get();
+        let line = (t.font_button.max(t.font_label) + t.space_8).max(crate::ribbon::TOUCH_TARGET / 2.0);
+        let ratio = if ui.ctx().content_rect().width() < 540.0 { 0.36 } else { 0.54 };
+        let image_height = (width * ratio).clamp(t.file_sample_image_height, t.file_sample_image_height * 2.25);
+        let height = image_height + t.space_10 * 2.0 + t.space_8 + line * 2.0;
+        let (rect, response) = allocate(ui, id, width, height, row.title);
+        card(ui, rect, &response, false);
+        let inner = rect.shrink(t.space_10);
+        let preview = Rect::from_min_size(inner.min, vec2(inner.width().max(0.0), image_height));
+        Self::recent_preview(ui, &response, preview, &row);
+        let top = pos2(inner.left(), preview.bottom() + t.space_8);
+        let right = if more { Self::recent_actions_rect(rect, true).left() - t.space_4 } else { inner.right() };
+        let title = Rect::from_min_size(top, vec2((right - top.x).max(0.0), line));
+        // Keep the revision and extension visible when filenames share a prefix.
+        paint_text_aligned(ui, title, row.title, crate::type_face::semibold(t.font_button), t.form_ink, false, true);
+        let detail = if row.when.is_empty() { row.workspace.to_owned() } else { format!("{} · {}", row.when, row.workspace) };
+        paint_text(ui, title.translate(vec2(0.0, line)), &detail, FontId::proportional(t.font_label), t.file_dim, false);
+        match row.security {
+            Some(security) => response.backing_on_hover_text(format!("{}\n{security}", row.path)),
+            None => response.backing_on_hover_text(row.path),
+        }
+    }
+
     pub fn recent_row(ui: &mut Ui, id: &str, row: RecentRow<'_>) -> Response {
+        Self::recent_row_with_actions(ui, id, row, false)
+    }
+
+    pub(crate) fn recent_row_with_actions(ui: &mut Ui, id: &str, row: RecentRow<'_>, more: bool) -> Response {
         let t = Tokens::get();
         let height = if crate::ribbon::TOUCH { t.file_recent_height.max(TOUCH_RECENT_ROW) } else { t.file_recent_height };
         let (rect, response) = allocate(ui, id, ui.available_width(), height, row.title);
@@ -382,28 +444,25 @@ impl FileView {
             }
             ui.ctx().data_mut(|data| data.insert_temp(key, index.saturating_add(1)));
         }
-        let inner = rect.shrink2(vec2(t.space_14, t.space_8));
-        // On a tablet the picture leads the row (4:3), so a design is found by its look.
-        let preview_width = if crate::ribbon::TOUCH { inner.height() * 4.0 / 3.0 } else { t.space_24 * 2.0 };
-        let preview = Rect::from_min_size(inner.min, vec2(preview_width, inner.height()).min(inner.size()));
-        let lit = response.hovered() || response.has_focus();
-        crate::file_preview(ui, response.id.with("preview"), preview, row.thumbnail, lit, 1.0);
-        if row.thumbnail.is_none() {
-            // A design whose picture could not be made shows a fainter box, so it reads as "no
-            // preview" rather than as one still being drawn.
-            let opacity = if row.thumbnail_failed { 0.4 } else { 1.0 };
-            crate::icons::paint_accented(
-                ui.painter(),
-                Rect::from_center_size(preview.center(), Vec2::splat(t.space_24.min(preview.height()))),
-                "box",
-                None,
-                opacity,
-            );
+        let mut inner = rect.shrink2(vec2(t.space_14, t.space_8));
+        if more {
+            inner.max.x = (Self::recent_actions_rect(rect, false).left() - t.space_4).max(inner.left());
         }
+        // On a tablet the picture leads the row (4:3), so a design is found by its look.
+        let preview_width = if crate::ribbon::TOUCH { (inner.height() * 4.0 / 3.0).min(inner.width() * 0.32) } else { t.space_24 * 2.0 };
+        let preview = Rect::from_min_size(inner.min, vec2(preview_width, inner.height()).min(inner.size()));
+        Self::recent_preview(ui, &response, preview, &row);
         let left = (preview.right() + t.space_14).min(inner.right());
         let content = Rect::from_min_max(pos2(left, inner.top()), inner.max);
-        // At narrow widths the same row keeps title and path, leaving optional metadata out.
-        if content.width() < t.form_card_width * 2.0 {
+        if crate::ribbon::TOUCH && content.width() < t.form_card_width * 2.0 {
+            let line = content.height() / 3.0;
+            let title = Rect::from_min_size(content.min, vec2(content.width(), line));
+            paint_text_aligned(ui, title, row.title, crate::type_face::semibold(t.font_button), t.form_ink, false, true);
+            let font = FontId::proportional(t.font_label);
+            paint_text_aligned(ui, title.translate(vec2(0.0, line)), row.path, font.clone(), t.file_dim, false, true);
+            let detail = if row.when.is_empty() { row.workspace.to_owned() } else { format!("{} · {}", row.when, row.workspace) };
+            paint_text(ui, title.translate(vec2(0.0, 2.0 * line)), &detail, font, t.file_dim, false);
+        } else if content.width() < t.form_card_width * 2.0 {
             let half = content.center().y;
             paint_text(
                 ui,
@@ -430,13 +489,14 @@ impl FileView {
             let path_left = left + title_width + t.space_14;
             let when_left = content.right() - workspace_width - t.space_14 - when_width;
             let workspace_left = content.right() - workspace_width;
-            paint_text(
+            paint_text_aligned(
                 ui,
                 Rect::from_min_max(content.min, pos2(left + title_width, content.bottom())),
                 row.title,
                 crate::type_face::medium(t.font_button),
                 t.form_ink,
                 false,
+                crate::ribbon::TOUCH,
             );
             paint_text_aligned(
                 ui,

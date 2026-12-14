@@ -758,9 +758,36 @@ pub(super) fn rows(app: &mut SolveApp, ctx: &egui::Context, d: &mut Dialog, ui: 
     }
     let mut enter = false;
     let weld = matches!(d.kind, Kind::Weld(_));
+    if crate::prefs::TABLET_DEFAULTS && matches!(d.kind, Kind::Sketch) && d.editing.is_none() && ui.available_width() >= 144.0 {
+        use crate::ui_kit::{Button, button_at};
+        let gap = solidcraft_theme::Tokens::get().space_4;
+        let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::hover());
+        let width = (strip.width() - 2.0 * gap) / 3.0;
+        for (i, name) in ["XY", "XZ", "YZ"].into_iter().enumerate() {
+            let start = strip.min + egui::vec2(i as f32 * (width + gap), 0.0);
+            let response = button_at(ui, name, egui::Rect::from_min_size(start, egui::vec2(width, 44.0)), name, Button::Normal);
+            crate::scenario::publish_target(&format!("dialog:plane:{name}"), response.rect);
+            crate::panel_runtime::register_content_focus(ui.ctx(), &response);
+            if response.clicked()
+                && let Some(input) = d.inputs.first_mut()
+            {
+                input.items = vec![Sel::Plane { name: name.into() }];
+                d.extra.remove("fixed_plane");
+                d.error = None;
+                d.refused = None;
+                enter = true;
+            }
+        }
+    }
+    if crate::prefs::TABLET_DEFAULTS
+        && !to_object_on(&d.inputs)
+        && let Kind::Extrude { distance, all: false, .. } = &mut d.kind
+    {
+        crate::ui_kit::distance_ruler(ui, distance);
+    }
     let mut body = |ui: &mut egui::Ui| {
         let mut host = super::tool_body::DesktopToolBody::new(ui, app.preferences.origin_plane_names, app.issue_report.draft.is_none());
-        enter = super::tool_body::describe(app, d, &mut host) | host.enter;
+        enter |= super::tool_body::describe(app, d, &mut host) | host.enter;
     };
     if weld {
         crate::tool_form::groups::stack(ui, body);
@@ -777,6 +804,11 @@ pub(super) fn rows(app: &mut SolveApp, ctx: &egui::Context, d: &mut Dialog, ui: 
 /// Build the common tool body in the order its values and picks depend on each other.
 pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolBody) -> bool {
     let mut enter = false;
+    // Keep the live distance above the fold on landscape tablets.
+    let distance_first = crate::prefs::TABLET_DEFAULTS && !to_object_on(&d.inputs);
+    if distance_first && let Kind::Extrude { distance, all: false, .. } = &mut d.kind {
+        enter |= render(host, [Field::expr("distance", "Distance", distance, "")]);
+    }
     if matches!(d.kind, Kind::Sketch | Kind::SketchModify(_) | Kind::Text(_) | Kind::TextMove(_) | Kind::EditParam { .. }) {
         let prompt = if let Some(input) = d.active_input() {
             tr(hint(input)).to_owned()
@@ -1025,7 +1057,7 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
                 d.active = at;
             }
             match extent {
-                0 => enter |= render(host, [Field::expr("distance", "Distance", distance, "")]),
+                0 if !distance_first || old_extent != 0 => enter |= render(host, [Field::expr("distance", "Distance", distance, "")]),
                 1 => {
                     let before = d.extra.get("extend_to_face").and_then(Value::as_bool).unwrap_or(false);
                     let mut extend = before;

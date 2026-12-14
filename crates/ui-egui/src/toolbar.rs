@@ -444,9 +444,8 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                 if crate::prefs::TABLET_DEFAULTS
                     && let Some(rect) = out.search
                 {
-                    let label = tr!(app, "cmd.ui.palette");
                     let clicked = app_bar::paint_motion(ui, "search", rect, |ui| {
-                        ui.add_enabled_ui(!customizing, |ui| ui_kit::quiet_icon_button_at(ui, rect, "zoom", label).clicked()).inner
+                        ui.add_enabled_ui(!customizing, |ui| app_bar::touch_search(ui, rect, app.ui.palette_open).clicked()).inner
                     });
                     for handle in ["ribbon:search", "shortcut:search", "palette:search"] {
                         crate::scenario::publish_target(handle, rect);
@@ -1497,11 +1496,29 @@ fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool>
     // run to the row's end.
     let in_ribbon = !search_in_header(app);
     let job_labels = [app.tr_label("Render").to_string(), app.tr_label("Cancel").to_string()];
+    let fold = if app.preferences.ribbon_tabs_only { tr!(app, "ui.expand") } else { tr!(app, "ui.collapse") };
     let jobs: Vec<(&str, &str, Result<(), String>)> = if render {
         RENDER_JOBS.iter().zip(&job_labels).map(|(id, label)| (*id, label.as_str(), crate::render_workspace::job_ready(app, id))).collect()
     } else {
         Vec::new()
     };
+    let (row, toggle_labels, toggle_fold) = if crate::prefs::TABLET_DEFAULTS && !render && !in_ribbon {
+        let show = tr!(app, "pocketcad.show_labels");
+        let hide = tr!(app, "pocketcad.hide_labels");
+        let names = if app.preferences.ribbon_labels { (hide, show) } else { (show, hide) };
+        let offer = !app.preferences.ribbon_tabs_only && !app.policy.locks("ribbon_labels");
+        ribbon::touch_controls(ui, row, app.preferences.ribbon_tabs_only, fold, offer.then_some(names))
+    } else {
+        (row, false, false)
+    };
+    if toggle_labels {
+        app.preferences.ribbon_labels = !app.preferences.ribbon_labels;
+        ui.ctx().request_discard("reflow ribbon labels");
+    }
+    if toggle_fold {
+        app.start("view.ribbon_tabs_only");
+        ui.ctx().request_discard("reflow folded ribbon");
+    }
     let add_tip = tr!(app, "prefs.toolbar_tabs").to_string();
     let out = {
         let row_data = ribbon::Tabs {

@@ -1473,10 +1473,169 @@ fn editor_with(
     // A completion's Enter accepts the suggestion, rather than submitting the dialog.
     let completed = completion && expressions(ui.ctx()).is_some_and(|e| e.complete(ui, &response, value));
     if completion {
+        touch_replace(ui, &response, Some(value));
         super::note_numeric_edit(ui, &response, Some(value), response.changed(), completed);
         super::note_value_focus(ui.ctx(), &response);
     }
     (!completed && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)), response.changed(), response)
+}
+
+/// A zero is a cue, never a write to the design. The first key replaces the
+/// selection. Another tap restores normal caret placement to edit individual digits.
+pub fn touch_replace(ui: &Ui, r: &Response, value: Option<&str>) {
+    if !crate::ribbon::TOUCH {
+        return;
+    }
+    let key = r.id.with("tap_to_replace");
+    let original = ui.data(|d| d.get_temp::<String>(key));
+    let pending = original.as_deref() == Some(value.unwrap_or_default());
+    if original.is_some() && !pending {
+        ui.data_mut(|d| d.remove::<String>(key));
+    }
+    let tapped = r.clicked_by(egui::PointerButton::Primary);
+    let literal =
+        !tapped || value.is_none_or(|text| expressions(ui.ctx()).map_or_else(|| parse_number(text).is_some(), |host| host.is_literal(text)));
+    if tapped {
+        ui.data_mut(|d| d.insert_temp(r.id.with("pad_literal"), literal));
+    }
+    let focused = ui.memory(|m| m.has_focus(r.id));
+    let editing = ui.input(|i| {
+        i.events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Key { pressed: true, .. } | egui::Event::Ime(_)))
+    });
+    if !focused || r.changed() || editing || (pending && (tapped || r.dragged())) {
+        if pending {
+            ui.data_mut(|d| d.remove::<String>(key));
+        }
+        return;
+    }
+    if tapped {
+        if !literal {
+            return;
+        }
+        if let Some(text) = value {
+            crate::select_all_text(ui.ctx(), r.id, text);
+        }
+        ui.data_mut(|d| d.insert_temp(key, value.unwrap_or_default().to_owned()));
+    }
+    if tapped || pending {
+        let t = Tokens::get();
+        let rect = r.rect.shrink(2.0);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+        painter.rect_filled(rect, t.control_radius, t.input_fill());
+        painter.text(rect.left_center() + vec2(t.form_inset, 0.0), egui::Align2::LEFT_CENTER, "0", egui::FontId::monospace(t.font_label), t.accent);
+    }
+}
+
+/// A nudge adds a delta, without snapping away finer digits already entered.
+fn nudge_depth(now: &Literal, delta: f64, raw: &str) -> Option<String> {
+    let fraction = raw.trim().strip_suffix(&now.unit)?.split_once(['.', ',']).map_or(0, |(_, tail)| tail.len());
+    if fraction > 10 {
+        return None;
+    }
+    let next = now.number + delta;
+    if !next.is_finite() || next.abs() >= LITERAL_CAP || next == now.number {
+        return None;
+    }
+    let digits = fraction.max(if delta.abs() < 0.1 {
+        2
+    } else if delta.abs() < 1.0 {
+        1
+    } else {
+        0
+    });
+    let mut text = format!("{next:.digits$}");
+    if text.starts_with('-') && text.trim_start_matches(['-', '0', '.']).is_empty() {
+        text.remove(0);
+    }
+    if now.comma {
+        text = text.replace('.', ",");
+    }
+    Some(text + &now.unit)
+}
+
+#[test]
+fn depth_nudges_preserve_precision_and_units() {
+    for (number, unit, raw, step, expected) in [
+        (12.345, " mm", "12.345 mm", 1.0, "13.345 mm"),
+        (0.01, " in", "0,01 in", -0.01, "0,00 in"),
+        (0.0, "", "0", -0.1, "-0.1"),
+        (-2.1, " mm", "-2.1 mm", 0.01, "-2.09 mm"),
+    ] {
+        let lit = Literal { number, unit: unit.to_owned(), comma: raw.contains(',') };
+        assert_eq!(nudge_depth(&lit, step, raw).as_deref(), Some(expected));
+    }
+}
+
+/// A large touch ruler reuses the same units, rounding and undo path as a label scrub.
+pub fn distance_ruler(ui: &mut Ui, value: &mut String) {
+    let Some(host) = expressions(ui.ctx()) else { return };
+    // Keep the field below in place even while typing an incomplete expression.
+    let current = literal(host.as_ref(), value);
+    let enabled = current.is_some();
+    let t = Tokens::get();
+    let sense = if enabled { egui::Sense::drag() } else { egui::Sense::hover() };
+    let (id, row) = ui.allocate_space(vec2(ui.available_width(), 44.0));
+    let mut rect = row;
+    if row.width() >= 184.0 {
+        let gap = t.space_4;
+        let key = ui.make_persistent_id("depth_increment");
+        let steps = [("0.1", 0.1), ("0.01", 0.01), ("1", 1.0)];
+        let index = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or_default() % steps.len();
+        let (label, step) = steps[index];
+        let square = |x| egui::Rect::from_min_size(egui::pos2(x, row.top()), vec2(44.0, 44.0));
+        let minus = square(row.left());
+        let plus = square(row.right() - 44.0);
+        rect.min.x = minus.right() + gap;
+        rect.max.x = plus.left() - gap;
+        if row.width() >= 224.0 {
+            let choice = square(rect.max.x - 44.0);
+            rect.max.x = choice.left() - gap;
+            if super::button_at(ui, "depth_step", choice, label, super::Button::Enabled(enabled)).clicked() {
+                ui.data_mut(|d| d.insert_temp(key, (index + 1) % steps.len()));
+                ui.ctx().request_repaint();
+            }
+        }
+        for (name, area, mark, sign) in [("depth_down", minus, "−", -1.0), ("depth_up", plus, "+", 1.0)] {
+            let next = current.as_ref().and_then(|lit| nudge_depth(lit, sign * step, value));
+            if super::button_at(ui, name, area, mark, super::Button::Enabled(next.is_some())).clicked()
+                && let Some(next) = next
+            {
+                *value = next;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    let r = ui.interact(rect, id, sense);
+    let p = ui.painter();
+    p.rect_filled(rect, t.control_radius, if r.dragged() { t.accent_soft } else { t.input_fill() });
+    for side in [-1.0, 1.0] {
+        let tip = rect.center() + vec2(side * (rect.width() / 2.0 - 6.0), 0.0);
+        for y in [-4.0, 4.0] {
+            p.line_segment([tip, tip + vec2(-side * 4.0, y)], egui::Stroke::new(1.5, if enabled { t.accent } else { t.border }));
+        }
+    }
+    let count = (((rect.width() - 36.0) / 12.0) as i32).clamp(1, 10);
+    for i in -count..=count {
+        let x = rect.center().x + i as f32 * (rect.width() - 36.0).max(0.0) / (2 * count) as f32;
+        let h = if i % 5 == 0 { 10.0 } else { 5.0 };
+        let ink = if !enabled {
+            t.border
+        } else if i == 0 {
+            t.accent
+        } else {
+            t.text_dim
+        };
+        p.line_segment(
+            [egui::pos2(x, rect.center().y - h), egui::pos2(x, rect.center().y + h)],
+            egui::Stroke::new(if i == 0 { 3.0 } else { 1.0 }, ink),
+        );
+    }
+    solidcraft_ui_registry::publish_target("dialog:distance_ruler", rect);
+    if scrub(ui, &r, value, false) {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The one dropdown arrow every kit dropdown draws (the kit chevron, dimmed), instead of egui's triangle.
@@ -2287,9 +2446,14 @@ pub fn expandable_cell_editor(ui: &mut Ui, id: egui::Id, value: &mut String, hin
 
 /// Search input with native accessibility and a stable caller ID. Tokens: cell_editor tokens.
 pub fn search_field(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str) -> Response {
+    search_field_with_height(ui, id, value, hint, Tokens::get().control_height)
+}
+
+pub(crate) fn search_field_with_height(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str, height: f32) -> Response {
     let t = Tokens::get();
     let catalog = super::layout::in_catalog(ui);
-    let height = if catalog { t.space_16 + t.space_2 } else { t.control_height };
+    let height = if catalog { t.space_16 + t.space_2 } else { height };
+    let touch = !catalog && height > t.control_height;
     let limit = if catalog { 128 } else { usize::MAX };
     let editor = text_input(egui::TextEdit::singleline(value))
         .id(id)
@@ -2297,7 +2461,7 @@ pub fn search_field(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str) -
         .hint_text(hint)
         .min_size(vec2(0.0, height))
         .margin(egui::Margin { left: t.space_24 as i8, right: t.space_8 as i8, top: 0, bottom: 0 })
-        .font(egui::FontId::proportional(t.font_small))
+        .font(egui::FontId::proportional(if touch { t.font_button } else { t.font_small }))
         .background_color(t.input_fill())
         .clip_text(true)
         .text_color(t.form_ink);
@@ -3014,6 +3178,7 @@ pub fn canvas_value_field(ui: &mut Ui, id: egui::Id, value: &mut String, keep_ta
     let mut response = ui.add(edit);
     super::text_menu::menu(ui, &mut response, value, super::text_menu::Field::LINE);
     t.input_bevel(ui, &response);
+    touch_replace(ui, &response, Some(value));
     super::note_value_focus(ui.ctx(), &response);
     let pass = ui.ctx().cumulative_pass_nr();
     let field = (response.id, value.chars().count());

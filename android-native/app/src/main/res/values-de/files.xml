@@ -1,0 +1,13 @@
+<resources>
+    <string name="open_failed">Datei konnte nicht geöffnet werden. Zugriff und Speicherplatz prüfen.</string>
+    <string name="no_files">Zuerst einen Entwurf speichern oder ein Modell exportieren.</string>
+    <string name="files_title">Gespeicherte Dateien</string>
+    <string name="open_design">Öffnen</string>
+    <string name="copy_title">Kopie speichern</string>
+    <string name="copy_failed">Kopieren fehlgeschlagen. Das Original bleibt in PocketCAD.</string>
+    <string name="copy_ok">Kopie gespeichert</string>
+    <string name="save_name">Speichern unter</string>
+    <string name="save_action">Speichern</string>
+    <string name="invalid_name">Bitte einen kurzen Dateinamen eingeben.</string>
+    <string name="local_hint">Unter Gespeicherte Dateien zu finden. Gleiche Namen erhalten eine Nummer.</string>
+</resources>

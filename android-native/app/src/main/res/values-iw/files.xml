@@ -1,0 +1,13 @@
+<resources>
+    <string name="open_failed">לא ניתן לפתוח את הקובץ. בדוק הרשאות ומקום פנוי.</string>
+    <string name="no_files">שמור עיצוב או ייצא מודל תחילה.</string>
+    <string name="files_title">קבצים שמורים</string>
+    <string name="open_design">פתיחה</string>
+    <string name="copy_title">שמירת עותק</string>
+    <string name="copy_failed">ההעתקה נכשלה. המקור נשאר ב־PocketCAD.</string>
+    <string name="copy_ok">העותק נשמר</string>
+    <string name="save_name">שמירה בשם</string>
+    <string name="save_action">שמירה</string>
+    <string name="invalid_name">בחר שם קובץ קצר שאינו ריק.</string>
+    <string name="local_hint">העותק יופיע בקבצים שמורים. אם השם תפוס יתווסף מספר.</string>
+</resources>

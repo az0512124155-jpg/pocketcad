@@ -7985,6 +7985,7 @@ pub(crate) fn section_clip(
 /// Space kept free at the top right of the viewport for the axis view (docked dialogs start below).
 pub(crate) fn axis_view_size(style: crate::prefs::NavigatorStyle) -> f32 {
     match style {
+        crate::prefs::NavigatorStyle::Axes if crate::prefs::TABLET_DEFAULTS => 184.0,
         crate::prefs::NavigatorStyle::Axes => 116.0,
         crate::prefs::NavigatorStyle::Custom => navigator_controls::SIZE,
     }
@@ -11149,8 +11150,10 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     // it. A preset's modifier binding (Maya Alt, Alias Shift+Alt) or Ctrl+left orbit is a
     // gesture to navigate from the press on, so it still cancels the hold at once.
     let navigating_from_press = brush_pointer || mode.is_some() || app.viewport.primary_nav.is_some() || joint_handle_pointer;
-    let (held, hold_box) =
-        crate::select_other::track_hold(app, ui.ctx(), &proj, inside && !skip_picking, primary_pressed, primary_down, hover, navigating_from_press);
+    let (held, hold_box) = crate::select_other::track_hold(
+        app, ui.ctx(), &proj, inside && !skip_picking, primary_pressed, primary_down, hover, navigating_from_press,
+        resp.long_touched() && !skip_picking && !over_panel,
+    );
     if crate::select_other::is_open(app) {
         app.viewport.hover_profile_behind = false;
     }
@@ -14868,9 +14871,21 @@ fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, focused_v
         centre: axis_center(app, rect),
         axes: view_axes(&app.cam),
         hover: (!dragging)
-            .then(|| ui.input(|i| i.pointer.hover_pos()))
+            .then(|| ui.input(|i| {
+                if crate::prefs::TABLET_DEFAULTS && i.pointer.primary_clicked() {
+                    i.pointer.interact_pos()
+                } else {
+                    i.pointer.hover_pos()
+                }
+            }))
             .flatten()
-            .filter(|p| ui.is_enabled() && ui.rect_contains_pointer(rect) && !crate::shell::covered(app, *p)),
+            .filter(|p| {
+                ui.is_enabled()
+                    && rect.contains(*p)
+                    && (ui.rect_contains_pointer(rect)
+                        || (crate::prefs::TABLET_DEFAULTS && ui.input(|i| i.pointer.primary_clicked()) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())))
+                    && !crate::shell::covered(app, *p)
+            }),
         orbiting,
         snap_hint: !app.preferences.free_orbit,
         home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),

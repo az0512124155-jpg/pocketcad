@@ -13,6 +13,7 @@ use egui::vec2;
 pub use crate::Icon;
 use crate::{FileView, RecoveryMessage};
 use solidcraft_theme::Tokens;
+use solidcraft_ui_text::tr_by_id;
 
 /// Text the host gives: borrowed when it has it, owned when it formatted it this frame.
 pub type Label<'a> = Cow<'a, str>;
@@ -162,11 +163,19 @@ pub fn show<A>(ui: &mut egui::Ui, page: Page<'_, A>) -> Option<A> {
         ui.add_enabled_ui(interactive, |ui| {
             let full = ui.available_rect_before_wrap();
             solidcraft_ui_registry::publish_rect(&format!("{id}:page"), full);
-            let narrow = full.width() < t.file_nav_width + FileView::tile_min_width() + t.file_content_inset_x * 2.0;
+            let required = if crate::ribbon::TOUCH { FileView::tile_min_width() * 2.0 + t.file_grid_gap } else { FileView::tile_min_width() };
+            let narrow = full.width() < t.file_nav_width + required + t.file_content_inset_x * 2.0;
             let navigation_id = format!("{id}_navigation");
             if narrow {
                 FileView::navigation(ui, |ui| {
-                    crate::dropdown_menu(ui, navigation_id.as_str(), &name, |ui| {
+                    // Keep the current design one tap away on phones. Only move
+                    // Back out of the menu when the strip can fit both controls.
+                    let menu_text = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(t.font_button), t.form_ink);
+                    let direct = crate::ribbon::TOUCH
+                        && ui.available_width() >= (menu_text.size().x + 190.0).max(254.0)
+                        && rail.as_ref().is_some_and(|(back, _)| back.is_some());
+                    let back = if direct { rail.as_mut().and_then(|(back, _)| back.take()) } else { None };
+                    let mut menu = |ui: &mut egui::Ui| {
                         ui.set_min_width(t.file_nav_width);
                         FileView::navigation(ui, |ui| {
                             if let Some((back, rail)) = rail.take() {
@@ -176,7 +185,23 @@ pub fn show<A>(ui: &mut egui::Ui, page: Page<'_, A>) -> Option<A> {
                                 ui.close();
                             }
                         });
-                    });
+                    };
+                    if let Some(back) = back {
+                        let mut returned = None;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().interact_size.y = crate::ribbon::TOUCH_TARGET;
+                            crate::compact_dropdown_menu(ui, navigation_id.as_str(), &name, &mut menu);
+                            let room = ui.available_size_before_wrap().x.max(0.0);
+                            ui.allocate_ui_with_layout(vec2(room, crate::ribbon::TOUCH_TARGET), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                navigation(ui, id, Some(back), Vec::new(), escape, &mut returned);
+                            });
+                        });
+                        if returned.is_some() {
+                            chosen = returned;
+                        }
+                    } else {
+                        crate::dropdown_menu(ui, navigation_id.as_str(), &name, menu);
+                    }
                 });
                 if let Some(body) = body.take() {
                     content(ui, id, (title.as_ref(), hint.as_ref(), error.as_deref()), body, true, &mut chosen);
@@ -244,10 +269,12 @@ fn content<A>(ui: &mut egui::Ui, id: &str, heading: (&str, &str, Option<&str>), 
     FileView::content(ui, narrow, |ui| {
         egui::ScrollArea::vertical().id_salt(format!("{id}_content")).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            FileView::title(ui, title);
-            ui.add_space(t.space_6);
-            FileView::subtitle(ui, hint);
-            ui.add_space(t.file_section_gap);
+            if !crate::ribbon::TOUCH || !matches!(body.as_ref(), Some(Body::Start(_))) {
+                FileView::title(ui, title);
+                ui.add_space(t.space_6);
+                FileView::subtitle(ui, hint);
+                ui.add_space(t.file_section_gap);
+            }
             if let Some(message) = error {
                 crate::text(ui, message, crate::Text::Error(&format!("{id}_status")));
             }
@@ -264,7 +291,14 @@ fn content<A>(ui: &mut egui::Ui, id: &str, heading: (&str, &str, Option<&str>), 
 fn tile_grid<A>(ui: &mut egui::Ui, tiles: Tiles<'_, A>, chosen: &mut Option<A>) {
     let Tiles { grid, tiles } = tiles;
     let mut tiles: Vec<Option<Tile<'_, A>>> = tiles.into_iter().map(Some).collect();
-    FileView::grid(ui, grid, FileView::tile_min_width(), tiles.len(), |ui, index, width| {
+    // Fit New, Open and Import in one row on portrait tablets. On a phone
+    // keep them stacked so the hints can still use their two full lines.
+    let min_width = if crate::ribbon::TOUCH && tiles.len() == 3 && ui.available_width() >= 700.0 {
+        FileView::tile_min_width().min(224.0)
+    } else {
+        FileView::tile_min_width()
+    };
+    FileView::grid(ui, grid, min_width, tiles.len(), |ui, index, width| {
         let Some(tile) = tiles.get_mut(index).and_then(Option::take) else { return };
         let response = FileView::action_tile(ui, &tile.id, width, tile.icon, &tile.title, &tile.hint, tile.primary);
         publish(&tile.id, &response);
@@ -272,6 +306,121 @@ fn tile_grid<A>(ui: &mut egui::Ui, tiles: Tiles<'_, A>, chosen: &mut Option<A>) 
             *chosen = Some(tile.chosen);
         }
     });
+}
+
+fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, off: &str, on: &str) -> bool {
+    let key = ui.make_persistent_id(id);
+    let mut active = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
+    let t = Tokens::get();
+    let label = tr_by_id(if active { on } else { off });
+    let font = crate::type_face::semibold(t.font_button);
+    let measure = |key| ui.painter().layout_no_wrap(tr_by_id(key).to_owned(), font.clone(), t.form_ink).size().x;
+    let width = (measure(on).max(measure(off)) + 44.0).min(rect.width() * 0.48).max(44.0);
+    let button = egui::Rect::from_min_size(egui::pos2(rect.right() - width, rect.top()), vec2(width, rect.height()));
+    let heading = egui::Rect::from_min_max(rect.min, egui::pos2((button.left() - t.space_8).max(rect.left()), rect.bottom()));
+    let large = crate::type_face::semibold(t.font_start_title);
+    let heading_font = if id == "home:more" && ui.painter().layout_no_wrap(title.to_owned(), large.clone(), t.form_ink).size().x <= heading.width() {
+        large
+    } else {
+        crate::type_face::semibold(t.font_intro)
+    };
+    crate::paint_text(ui, heading, title, heading_font, t.form_ink, false);
+    let response = ui.interact(button, key, egui::Sense::click());
+    let fill = if response.hovered() { t.hover } else { t.file_surface };
+    ui.painter().rect(button, t.radius_md, fill, t.tertiary_border(t.file_border), egui::StrokeKind::Inside);
+    let icon = egui::Rect::from_center_size(button.left_center() + vec2(18.0, 0.0), vec2(16.0, 16.0));
+    if id == "home:more" && active {
+        crate::icons::paint_ink_flipped(ui.painter(), icon, "chevron", t.form_ink);
+    } else {
+        let glyph = if id == "home:more" {
+            "chevron"
+        } else if active {
+            "grid"
+        } else {
+            "list"
+        };
+        crate::icons::paint_ink(ui.painter(), icon, glyph, t.form_ink);
+    }
+    let mut caption = button.shrink2(vec2(t.space_8, 0.0));
+    caption.min.x = icon.right() + t.space_6;
+    crate::paint_text(ui, caption, label, font, t.form_ink, false);
+    if response.has_focus() {
+        ui.painter().rect_stroke(button, t.radius_md, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    publish(id, &response);
+    if response.clicked() {
+        active = !active;
+        ui.data_mut(|d| d.insert_temp(key, active));
+    }
+    active
+}
+
+fn recent_matches(title: &str, path: &str, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    let text = format!("{title} {path}").to_lowercase();
+    query.split_whitespace().all(|word| text.contains(&word.to_lowercase()))
+}
+
+#[test]
+fn recent_filter_preserves_original_file_indices() {
+    let rows = [("Watch.sc", "/designs"), ("Ring.sc", "/archive"), ("WATCH.step", "/archive"), ("שעון.sc", "/designs")];
+    let matches = |q: &str| rows.iter().enumerate().filter_map(|(i, (title, path))| recent_matches(title, path, q).then_some(i)).collect::<Vec<_>>();
+    assert_eq!(matches("  "), vec![0, 1, 2, 3]);
+    assert_eq!(matches("watch"), vec![0, 2]);
+    assert_eq!(matches("archive   Watch"), vec![2]);
+    assert_eq!(matches("שעון"), vec![3]);
+    assert!(matches("plate").is_empty());
+}
+
+fn recent_item<A>(ui: &mut egui::Ui, id: &str, index: usize, row: Recent<'_, A>, width: Option<f32>, chosen: &mut Option<A>) {
+    let row_id = format!("{id}:recent:{index}");
+    let data = crate::RecentRow {
+        title: &row.title,
+        path: &row.path,
+        when: &row.when,
+        workspace: &row.kind,
+        thumbnail: row.thumbnail,
+        thumbnail_failed: row.thumbnail_failed,
+        security: row.security.as_deref(),
+    };
+    let more = crate::ribbon::TOUCH && !row.menu.is_empty();
+    let response = match width {
+        Some(width) => FileView::recent_card(ui, &row_id, width, data, more),
+        None => FileView::recent_row_with_actions(ui, &row_id, data, more),
+    };
+    publish(&row_id, &response);
+    let button = more.then(|| {
+        let rect = FileView::recent_actions_rect(response.rect, width.is_some());
+        let name = format!("{row_id}:more");
+        let label = format!("{} · {}", tr_by_id("ui.app_bar_more"), row.title);
+        // The row already owns its height. A scope here would move the
+        // list cursor back up to the button and overlap the following row.
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&name).max_rect(rect));
+        let button = crate::icon_button_at(&mut child, rect, "dots", &label);
+        publish(&name, &button);
+        button
+    });
+    let open = button.as_ref().filter(|button| button.clicked() || crate::Menu::response_is_open(button));
+    if open.is_some() || crate::Menu::context_active(&response) {
+        let entries = row.menu.iter().map(|(item, _)| item.clone()).collect::<Vec<_>>();
+        let picked = match open {
+            Some(button) => crate::Menu::button_items(button, &entries),
+            None => crate::Menu::context_items(&response, &entries),
+        };
+        if let Some(picked) = picked
+            && let Some((_, action)) = row.menu.into_iter().find(|(item, _)| item.id == picked.id)
+        {
+            *chosen = Some(action);
+        }
+    } else if response.clicked() {
+        *chosen = Some(row.chosen);
+    }
 }
 
 fn start_content<A>(ui: &mut egui::Ui, id: &str, start: Start<'_, A>, chosen: &mut Option<A>) {
@@ -313,46 +462,78 @@ fn start_content<A>(ui: &mut egui::Ui, id: &str, start: Start<'_, A>, chosen: &m
         }
         ui.add_space(t.file_section_gap);
     }
-    FileView::section(ui, &actions_title, t.space_12, |ui| tile_grid(ui, actions, chosen));
-    ui.add_space(t.file_section_gap);
-    FileView::section(ui, &recent_title, t.space_10, |ui| {
-        if recent.is_empty() {
-            FileView::detail(ui, &recent_empty);
-            return;
+    if crate::ribbon::TOUCH {
+        let mut actions = actions;
+        let expanded = actions.tiles.len() > 3 && home_heading(ui, &actions_title, "home:more", "ui.app_bar_more", "ui.collapse");
+        if actions.tiles.len() <= 3 {
+            FileView::title(ui, &actions_title);
         }
-        FileView::recent_list(ui, |ui| {
-            for (index, row) in recent.into_iter().enumerate() {
-                let row_id = format!("{id}:recent:{index}");
-                let response = FileView::recent_row(
-                    ui,
-                    &row_id,
-                    crate::RecentRow {
-                        title: &row.title,
-                        path: &row.path,
-                        when: &row.when,
-                        workspace: &row.kind,
-                        thumbnail: row.thumbnail,
-                        thumbnail_failed: row.thumbnail_failed,
-                        security: row.security.as_deref(),
-                    },
-                );
-                publish(&row_id, &response);
-                if crate::Menu::context_active(&response) {
-                    let mut menu = row.menu.into_iter().map(Some).collect::<Vec<_>>();
-                    let entries = menu.iter().filter_map(|entry| entry.as_ref().map(|(item, _)| item.clone())).collect::<Vec<_>>();
-                    if let Some(picked) = crate::Menu::context_items(&response, &entries)
-                        && let Some(index) = menu.iter().position(|entry| entry.as_ref().is_some_and(|(item, _)| item.id == picked.id))
-                        && let Some((_, action)) = menu.get_mut(index).and_then(Option::take)
-                    {
-                        *chosen = Some(action);
+        ui.add_space(t.space_10);
+        if !expanded {
+            actions.tiles.truncate(3);
+        }
+        tile_grid(ui, actions, chosen);
+    } else {
+        FileView::section(ui, &actions_title, t.space_12, |ui| tile_grid(ui, actions, chosen));
+    }
+    ui.add_space(t.file_section_gap);
+    if crate::ribbon::TOUCH && !recent.is_empty() {
+        let list = home_heading(ui, &recent_title, "home:layout", "render.library_list", "render.library_grid");
+        ui.add_space(t.space_10);
+        let query_id = ui.make_persistent_id("home_filter");
+        let mut query = ui.data(|d| d.get_temp::<String>(query_id)).unwrap_or_default();
+        if recent.len() >= 4 || !query.is_empty() {
+            ui.horizontal(|ui| {
+                let clear = !query.is_empty();
+                let side = crate::ribbon::TOUCH_TARGET;
+                let width = (ui.available_width() - if clear { side + ui.spacing().item_spacing.x } else { 0.0 }).max(0.0);
+                ui.allocate_ui(vec2(width, side), |ui| {
+                    let field = crate::search_field_with_height(ui, query_id.with("field"), &mut query, tr_by_id("parts_library.search"), side);
+                    publish("home:filter", &field);
+                });
+                if clear {
+                    let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+                    let button = crate::icon_button_at(ui, rect, "close", tr_by_id("ui.clear"));
+                    publish("home:clear", &button);
+                    if button.clicked() {
+                        query.clear();
+                        ui.ctx().request_repaint();
                     }
                 }
-                if response.clicked() {
-                    *chosen = Some(row.chosen);
+            });
+            ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
+            ui.add_space(t.space_10);
+        }
+        let visible: Vec<_> = recent.into_iter().enumerate().filter(|(_, row)| recent_matches(&row.title, &row.path, &query)).collect();
+        if visible.is_empty() {
+            FileView::detail(ui, tr_by_id("ui.browser_search_none"));
+        } else if list {
+            FileView::recent_list(ui, |ui| {
+                for (index, row) in visible {
+                    recent_item(ui, id, index, row, None, chosen);
                 }
+            });
+        } else {
+            let mut items: Vec<_> = visible.into_iter().map(Some).collect();
+            FileView::grid(ui, "recent_gallery", FileView::tile_min_width(), items.len(), |ui, i, width| {
+                if let Some((index, row)) = items.get_mut(i).and_then(Option::take) {
+                    recent_item(ui, id, index, row, Some(width), chosen);
+                }
+            });
+        }
+    } else {
+        FileView::section(ui, &recent_title, t.space_10, |ui| {
+            if recent.is_empty() {
+                FileView::detail(ui, &recent_empty);
+                return;
             }
+            FileView::recent_list(ui, |ui| {
+                for (index, row) in recent.into_iter().enumerate() {
+                    recent_item(ui, id, index, row, None, chosen);
+                }
+            });
         });
-    });
+    }
     ui.add_space(t.file_section_gap);
     FileView::section(ui, &samples_title, t.space_10, |ui| {
         let (shown, picks): (Vec<_>, Vec<_>) =
@@ -571,6 +752,64 @@ mod tests {
     }
 
     #[test]
+    fn touch_search_opens_the_original_index_and_clears_without_opening() {
+        if !crate::ribbon::TOUCH {
+            return;
+        }
+        let mut drive = Drive::new(vec2(390.0, 844.0), 5);
+        drive.click("home:filter");
+        drive.frame(vec![egui::Event::Text("part 3".into())]);
+        drive.frame(Vec::new());
+        assert!(solidcraft_ui_registry::rect_of("start:recent:0").is_none());
+        drive.click("start:recent:3");
+        assert_eq!(drive.chosen, [Picked::Recent(3)]);
+        drive.chosen.clear();
+        drive.click("home:clear");
+        drive.frame(Vec::new());
+        assert!(solidcraft_ui_registry::rect_of("start:recent:0").is_some());
+        drive.click("home:filter");
+        drive.frame(vec![egui::Event::Text("שעון".into())]);
+        drive.frame(Vec::new());
+        assert!(solidcraft_ui_registry::rect_of("start:recent:0").is_none());
+        drive.click("home:clear");
+        drive.frame(Vec::new());
+        assert!(drive.chosen.is_empty());
+        assert!(solidcraft_ui_registry::rect_of("start:recent:0").is_some());
+    }
+
+    #[test]
+    fn touch_recent_actions_and_back_are_separate_from_opening_a_design() {
+        if !crate::ribbon::TOUCH {
+            return;
+        }
+        for size in [vec2(390.0, 844.0), vec2(1280.0, 800.0)] {
+            let mut drive = Drive::new(size, 4);
+            drive.click("start:back");
+            assert_eq!(drive.chosen, [Picked::Back]);
+            drive.chosen.clear();
+            for list in [false, true] {
+                if list {
+                    drive.click("home:layout");
+                    drive.frame(Vec::new());
+                    let first = solidcraft_ui_registry::rect_of("start:recent:0").unwrap();
+                    let second = solidcraft_ui_registry::rect_of("start:recent:1").unwrap();
+                    assert!(first.bottom() <= second.top());
+                }
+                drive.click("start:recent:0:more");
+                drive.frame(Vec::new());
+                assert!(drive.chosen.is_empty(), "size {size:?}, list {list}, result {:?}", drive.chosen);
+                drive.click("menu:Remove from list");
+                assert_eq!(drive.chosen, [Picked::Forget(0)]);
+                drive.chosen.clear();
+                drive.frame(Vec::new());
+                drive.click("start:recent:0");
+                assert_eq!(drive.chosen, [Picked::Recent(0)]);
+                drive.chosen.clear();
+            }
+        }
+    }
+
+    #[test]
     fn start_page_recent_context_menu_returns_the_entry_picked() {
         for (entry, picked) in [("menu:Remove from list", Picked::Forget(1)), ("menu:Show in folder", Picked::ShowInFolder(1))] {
             let mut drive = Drive::new(egui::vec2(1400.0, 900.0), 2);
@@ -602,7 +841,8 @@ mod tests {
         assert_eq!(click(egui::vec2(420.0, 800.0), "start:first", 0), [Picked::Tile("start:first")]);
         let page = solidcraft_ui_registry::rect_of("start:page").unwrap();
         assert!(page.contains_rect(solidcraft_ui_registry::rect_of("start:second").unwrap()));
-        assert!(solidcraft_ui_registry::handle_at("start:back").is_none(), "the rail folds into the page's menu");
+        assert!(solidcraft_ui_registry::handle_at("start:home").is_none(), "the rail folds into the page's menu");
+        assert_eq!(solidcraft_ui_registry::handle_at("start:back").is_some(), crate::ribbon::TOUCH, "touch keeps Back visible");
     }
 
     #[test]

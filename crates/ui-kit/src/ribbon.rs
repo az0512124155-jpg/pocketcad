@@ -1216,6 +1216,57 @@ fn tab_width(ui: &egui::Ui, label: &str) -> f32 {
     if TOUCH { (text + 16.0).max(TOUCH_TARGET) } else { text + 24.0 }
 }
 
+/// Keep the fold target on phones and leave enough room for scrolling between tabs.
+/// Both label strings are measured so the controls do not move when toggled.
+fn touch_slots(row: Rect, label_width: Option<f32>) -> (Rect, Option<Rect>, Option<Rect>) {
+    let side = TOUCH_TARGET;
+    let gap = CARD_INSET;
+    let right = row.right() - gap;
+    let top = row.top() + gap;
+    if row.width() < 3.0 * side + 2.0 * gap {
+        return (row, None, None);
+    }
+    let fold = Rect::from_min_size(pos2(right - side, top), vec2(side, side));
+    let labels = label_width
+        .filter(|w| w.is_finite() && *w >= side && row.width() >= *w + 4.0 * side + 3.0 * gap)
+        .map(|w| Rect::from_min_size(pos2(fold.left() - gap - w, top), vec2(w, side)));
+    let mut tabs = row;
+    tabs.max.x = labels.unwrap_or(fold).left();
+    (tabs, labels, Some(fold))
+}
+
+/// Draw fixed actions outside the scroll area. Returns the remaining strip and clicks.
+pub fn touch_controls(ui: &mut egui::Ui, row: Rect, folded: bool, fold_tip: &str, labels: Option<(&str, &str)>) -> (Rect, bool, bool) {
+    let t = Tokens::get();
+    let width = labels.map(|(a, b)| tab_width(ui, a).max(tab_width(ui, b)).ceil());
+    let (tabs, caption, fold) = touch_slots(row, width);
+    let Some(fold) = fold else { return (row, false, false) };
+    let mut toggle_labels = false;
+    if let (Some(rect), Some((label, _))) = (caption, labels) {
+        let response = crate::button_at(ui, "touch_labels", rect, label, crate::Button::Enabled(true));
+        solidcraft_ui_registry::publish_target("ribbon:labels", rect);
+        toggle_labels = response.clicked();
+    }
+    let response = ui.interact(fold, ui.scope_id().with("touch_fold"), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(fold, t.control_radius, t.hover);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(fold, t.control_radius, Stroke::new(FOCUS_RING_WIDTH, t.accent), egui::StrokeKind::Inside);
+    }
+    let icon = Rect::from_center_size(fold.center(), vec2(18.0, 18.0));
+    if folded {
+        crate::icons::paint_ink(ui.painter(), icon, "chevron", t.text);
+    } else {
+        crate::icons::paint_ink_flipped(ui.painter(), icon, "chevron", t.text);
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, ui.is_enabled(), !folded, fold_tip));
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(!folded));
+    solidcraft_ui_registry::publish_target("ribbon:view.ribbon_tabs_only", fold);
+    let clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(fold_tip).clicked();
+    (tabs, toggle_labels, clicked)
+}
+
 /// Draws the tab row in `row`: the tabs (scrolled sideways when they don't fit), the + button,
 /// room for the search field and the buttons after it.
 pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
@@ -1232,7 +1283,7 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
     // edges, so their outer corners are concentric with the card's corners.
     let corner = if row_data.floating { t.radius_lg.saturating_sub(inset as u8).max(t.radius_sm / 2) } else { t.control_radius.saturating_sub(1) };
     let button_widths: Vec<f32> = row_data.buttons.iter().map(|b| tab_width(ui, b.label)).collect();
-    let buttons_width = if row_data.buttons.is_empty() { 0.0 } else { button_widths.iter().sum::<f32>() + 2.0 * t.space_2 };
+    let buttons_width = button_widths.iter().sum::<f32>() + button_widths.len() as f32 * t.space_2;
     let search = Rect::from_min_size(
         pos2(row.right() - row_data.search_width - inset - buttons_width, row.top() + inset),
         vec2(row_data.search_width, TAB_ROW_HEIGHT - 2.0 * inset),
@@ -1251,15 +1302,44 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
         }
         x += width + t.space_2;
     }
+    // Preserve swiping, but make distant tabs reachable without repeated swipes.
+    // Keep this button out of the scroll area so a drag cannot open the menu.
+    let mut end = if row_data.search_width > 0.0 { search.left() - 6.0 } else { search.left() };
+    let available = end - row.left() - inset;
+    if TOUCH
+        && tabs_width > available
+        && available >= 2.0 * add_size
+        && let Some(tip) = row_data.add
+    {
+        let rect = Rect::from_min_size(pos2(end - add_size, row.top() + inset), vec2(add_size, add_size));
+        end = rect.left() - t.space_2;
+        let response = crate::icon_button_at(ui, rect, "dots", tip);
+        solidcraft_ui_registry::publish_target(&handle(h.action, "all_tabs"), rect);
+        if response.clicked() || crate::Menu::response_is_open(&response) {
+            let mut entries: Vec<_> = row_data
+                .tabs
+                .iter()
+                .map(|tab| crate::Item::action(&handle(h.tab, tab.id), tab.label, "").checked(tab.id == row_data.active))
+                .collect();
+            entries.push(crate::Item::sep());
+            entries.push(crate::Item::action(h.add, tip, "plus"));
+            if let Some(pick) = crate::Menu::button_items_output(&response, &entries).picked {
+                if pick.id == h.add {
+                    actions.push(TabAction::Add { rect });
+                } else if let Some(index) = row_data.tabs.iter().position(|tab| handle(h.tab, tab.id) == pick.id) {
+                    actions.push(TabAction::Select { index, already: row_data.tabs[index].id == row_data.active });
+                }
+            }
+        }
+    }
     // The selected tab is scrolled into view when it or the row's width changes.
     let changed = ui.ctx().data_mut(|d| {
         let id = ui.scope_id().with("visible_tab");
-        let state = (row_data.active.to_string(), row.width());
+        let state = (row_data.active.to_string(), end - row.left());
         let changed = d.get_temp::<(String, f32)>(id) != Some(state.clone());
         d.insert_temp(id, state);
         changed
     });
-    let end = if row_data.search_width > 0.0 { search.left() - 6.0 } else { row.right() - inset };
     let span = Rect::from_min_max(row.left_top() + vec2(inset, 0.0), pos2(end.max(row.left() + inset), row.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(span), |ui| {
         ui.set_clip_rect(span);
@@ -1282,6 +1362,13 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
                     if active && changed {
                         ui.scroll_to_rect(tr, Some(egui::Align::Center));
                     }
+                    let visible = tr.intersect(ui.clip_rect());
+                    // A sliver that cannot show a readable label must not act like
+                    // a hidden command. Swiping over the space still scrolls the row.
+                    if TOUCH && visible.width() < TOUCH_TARGET - 0.5 {
+                        x += width + 2.0;
+                        continue;
+                    }
                     let response = ui.interact(tr, ui.scope_id().with(("tab", tab.id)), Sense::click());
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tab.label));
                     let style = tab_style(&t, tab.accent, tab.contextual, active, response.hovered());
@@ -1289,7 +1376,13 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
                     if response.has_focus() {
                         ui.painter().rect_stroke(tr, corner, Stroke::new(FOCUS_RING_WIDTH, t.accent), egui::StrokeKind::Inside);
                     }
-                    text(ui, tr.center(), tab.label, t.font_button, style.ink, active || tab.contextual);
+                    if TOUCH && visible.width() < tr.width() - 1.0 {
+                        let font =
+                            if active || tab.contextual { crate::type_face::semibold(t.font_button) } else { FontId::proportional(t.font_button) };
+                        crate::paint_text(ui, visible.shrink2(vec2(4.0, 0.0)), tab.label, font, style.ink, false);
+                    } else {
+                        text(ui, tr.center(), tab.label, t.font_button, style.ink, active || tab.contextual);
+                    }
                     if TOUCH && active && !tab.contextual {
                         // A short soft-blue bar on the row's edge ties the tab to its groups below.
                         let bar = Rect::from_min_max(pos2(tr.left() + 6.0, row.bottom() - 3.0), pos2(tr.right() - 6.0, row.bottom() - 1.0));
@@ -1299,7 +1392,6 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
                         // The rectangle published for picking is the strip the clip actually shows:
                         // the last partial tab stops at the clip's edge rather than reaching under
                         // the reserved search field (#22642). Clicks still land on the whole tab.
-                        let visible = tr.intersect(ui.clip_rect());
                         solidcraft_ui_registry::publish_target(&handle(h.tab, tab.id), tr);
                         solidcraft_ui_registry::publish_rect(&handle(h.tab_rect, tab.id), visible);
                         for alias in tab.aliases {

@@ -17,6 +17,19 @@ use solidcraft_ui_egui::input_sources::{MAX_CONTACTS, Phase, PointerEvent, Point
 use std::time::Instant;
 use winit::event::{ToolType, TouchPhase as WinitTouchPhase, WindowEvent};
 
+/// Convert Android's physical content bounds to egui points. During rotation or
+/// surface creation Android can still report the preceding frame's rectangle.
+pub(crate) fn safe_area(size: egui::Vec2, scale: f32, bounds: [i32; 4]) -> egui::SafeAreaInsets {
+    if !size.is_finite() || !scale.is_finite() || scale <= 0.0 {
+        return egui::SafeAreaInsets::default();
+    }
+    let [left, top, right, bottom] = bounds.map(|n| n as f32 / scale);
+    if left < 0.0 || top < 0.0 || right <= left || bottom <= top || right > size.x + 0.5 || bottom > size.y + 0.5 {
+        return egui::SafeAreaInsets::default();
+    }
+    egui::SafeAreaInsets(egui::epaint::MarginF32 { left, top, right: (size.x - right).max(0.0), bottom: (size.y - bottom).max(0.0) })
+}
+
 /// egui-winit emits PointerGone without a release when the primary touch cancels.
 pub(crate) fn cancel_pointer(ctx: &Context, raw: &mut RawInput) {
     let mut start = 0;
@@ -61,6 +74,19 @@ mod tests {
     use super::*;
 
     const POS: egui::Pos2 = egui::pos2(25.0, 10.0);
+
+    #[test]
+    fn content_bounds_follow_system_bars_and_window_changes() {
+        let tablet = egui::vec2(1280.0, 800.0);
+        let insets = super::safe_area(tablet, 2.0, [0, 48, 2560, 1536]).0;
+        assert_eq!([insets.left, insets.top, insets.right, insets.bottom], [0.0, 24.0, 0.0, 32.0]);
+        let phone = egui::vec2(390.0, 844.0);
+        let ime = super::safe_area(phone, 3.0, [6, 90, 1164, 1500]).0;
+        assert_eq!([ime.left, ime.top, ime.right, ime.bottom], [2.0, 30.0, 2.0, 344.0]);
+        for bounds in [[0; 4], [0, 0, 1170, 2532], [0, 48, 2560, 1536], [8, 8, 4, 4]] {
+            assert_eq!(super::safe_area(phone, 3.0, bounds).0, egui::epaint::MarginF32::default());
+        }
+    }
 
     fn button(pressed: bool) -> Event {
         Event::PointerButton { pos: POS, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }

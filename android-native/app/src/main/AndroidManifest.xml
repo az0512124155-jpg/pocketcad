@@ -4,7 +4,7 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="PocketCAD"
+        android:label="PocketCAD V6"
         android:theme="@style/NativeTheme">
         <!-- Keep the live design during rotation, window resizing, or keyboard attachment. -->
         <!-- PocketActivity is a NativeActivity that shows the file picker (see PocketActivity.java). -->

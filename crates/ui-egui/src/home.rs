@@ -786,6 +786,8 @@ enum FileAction {
     OpenRecent(usize),
     ForgetRecent(usize),
     ShowInFolder(usize),
+    #[cfg(target_os = "android")]
+    SavedFiles,
     Sample(usize),
 }
 
@@ -946,6 +948,17 @@ fn rail(app: &SolveApp, touch: bool) -> Vec<start_page::RailItem<'_, FileAction>
     ];
     let mut rail = Vec::with_capacity(nav.len() + 2);
     for (index, (id, label, shortcut, section, enabled, chosen)) in nav.into_iter().enumerate() {
+        #[cfg(target_os = "android")]
+        if index == 3 && app.services.saved_files.is_some() {
+            rail.push(start_page::RailItem::Entry(start_page::RailEntry {
+                id: "home:saved_files".into(),
+                label: tr!(app, "home.saved_files").into(),
+                shortcut: "".into(),
+                selected: false,
+                enabled: !busy,
+                chosen: FileAction::SavedFiles,
+            }));
+        }
         if index == 4 || index == 8 {
             rail.push(start_page::RailItem::Separator);
         }
@@ -1068,7 +1081,14 @@ fn recent_entry<'a>(app: &'a SolveApp, index: usize, path: &'a str) -> start_pag
     // Keep the extension so plate.step and plate.stl are not both "plate" (#9081).
     let title = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |name| name.to_string_lossy());
     let missing = !available(app, path);
-    let when = if app.session.path.as_deref() == Some(path) { tr!(app, "home.open_now").to_string() } else { recent_time(app, path) };
+    let current = app.session.path.as_deref() == Some(path);
+    let when = if missing && !current && crate::prefs::TABLET_DEFAULTS {
+        tr!(app, "home.missing").to_string()
+    } else if current {
+        tr!(app, "home.open_now").to_string()
+    } else {
+        recent_time(app, path)
+    };
     let shown_path: start_page::Label<'a> = if missing {
         format!("{} · {}", tr!(app, "home.missing"), friendly_path(path)).into()
     } else if path.starts_with("/disk/") {
@@ -1079,7 +1099,7 @@ fn recent_entry<'a>(app: &'a SolveApp, index: usize, path: &'a str) -> start_pag
         friendly_path(path).into()
     };
     let mut menu = vec![(crate::ui_kit::Item::action("forget", app.tr_label("Remove from list"), "delete"), FileAction::ForgetRecent(index))];
-    if !cfg!(target_arch = "wasm32") {
+    if !cfg!(target_arch = "wasm32") && (!cfg!(target_os = "android") || app.services.show_in_folder.is_some()) {
         menu.push((crate::ui_kit::Item::action("folder", app.tr_label("Show in folder"), "folder"), FileAction::ShowInFolder(index)));
     }
     let mut kind = recent_kind(app, path);
@@ -1106,7 +1126,8 @@ fn recent_entry<'a>(app: &'a SolveApp, index: usize, path: &'a str) -> start_pag
         // A design whose picture could not be made shows a dimmed placeholder, distinct from the
         // one shown while a picture is still loading (#4655).
         thumbnail_failed: app.home.thumb_failed(path),
-        chosen: FileAction::OpenRecent(index),
+        // Resume the active tab in memory, including any edits since the last save.
+        chosen: if current && crate::prefs::TABLET_DEFAULTS { FileAction::Back } else { FileAction::OpenRecent(index) },
         menu,
     }
 }
@@ -1343,6 +1364,8 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, action: FileAction) {
                 app.home.forget(&path);
             }
         }
+        #[cfg(target_os = "android")]
+        FileAction::SavedFiles => app.pick_saved_file(),
         FileAction::ShowInFolder(index) => {
             if let (Some(show), Some(path)) = (&app.services.show_in_folder, app.home.recent.get(index)) {
                 show(path);

@@ -37,9 +37,11 @@ const KEYS: [[(&str, PadKey); 4]; 5] = [
 /// The pad across the available width; the key pressed this frame, and where the pad is.
 pub fn number_pad(ui: &mut Ui) -> (Option<PadKey>, Rect) {
     let gap = Tokens::get().space_4;
-    let rows = KEYS.len() + 2;
+    let wide = ui.available_width() >= 6.0 * KEY_HEIGHT + 5.0 * gap;
+    let columns = if wide { 6.0 } else { 4.0 };
+    let rows = if wide { 5 } else { KEYS.len() + 2 };
     let rect = ui.allocate_space(vec2(ui.available_width(), rows as f32 * KEY_HEIGHT + (rows - 1) as f32 * gap)).1;
-    let cell = (rect.width() - 3.0 * gap) / 4.0;
+    let cell = (rect.width() - (columns - 1.0) * gap) / columns;
     let at = |row: usize, col: usize, span: usize| {
         let min = rect.min + vec2(col as f32 * (cell + gap), row as f32 * (KEY_HEIGHT + gap));
         Rect::from_min_size(min, vec2(span as f32 * cell + (span - 1) as f32 * gap, KEY_HEIGHT))
@@ -51,17 +53,25 @@ pub fn number_pad(ui: &mut Ui) -> (Option<PadKey>, Rect) {
             pressed = Some(key);
         }
     };
+    // Keep the digit block fixed. Move units and "+" beside it on landscape screens.
     for (row, keys) in KEYS.iter().enumerate() {
         for (col, (label, k)) in keys.iter().enumerate() {
-            key(ui, label, at(row, col, 1), label, *k, false);
+            let cell = if wide && row == 4 { at(col, 4, 1) } else { at(row, col, 1) };
+            key(ui, label, cell, label, *k, false);
         }
     }
     let n = KEYS.len();
-    key(ui, "backspace", at(n, 0, 1), tr_by_id("ui.number_pad_backspace"), PadKey::Backspace, false);
-    key(ui, "clear", at(n, 1, 1), tr_by_id("ui.number_pad_clear"), PadKey::Clear, false);
-    key(ui, "keyboard", at(n, 2, 2), tr_by_id("ui.number_pad_keyboard"), PadKey::Keyboard, false);
-    key(ui, "cancel", at(n + 1, 0, 2), tr_by_id("ui.number_pad_cancel"), PadKey::Cancel, false);
-    key(ui, "enter", at(n + 1, 2, 2), tr_by_id("ui.number_pad_enter"), PadKey::Enter, true);
+    let (back, clear, keyboard, cancel, enter) = if wide {
+        (at(0, 5, 1), at(2, 5, 1), at(4, 0, 2), at(4, 2, 2), at(4, 4, 2))
+    } else {
+        (at(n, 0, 1), at(n, 1, 1), at(n, 2, 2), at(n + 1, 0, 2), at(n + 1, 2, 2))
+    };
+    let tall = |r: Rect| if wide { Rect::from_min_size(r.min, vec2(r.width(), 2.0 * KEY_HEIGHT + gap)) } else { r };
+    key(ui, "backspace", tall(back), tr_by_id("ui.number_pad_backspace"), PadKey::Backspace, false);
+    key(ui, "clear", tall(clear), tr_by_id("ui.number_pad_clear"), PadKey::Clear, false);
+    key(ui, "keyboard", keyboard, tr_by_id("ui.number_pad_keyboard"), PadKey::Keyboard, false);
+    key(ui, "cancel", cancel, tr_by_id("ui.number_pad_cancel"), PadKey::Cancel, false);
+    key(ui, "enter", enter, tr_by_id("ui.number_pad_enter"), PadKey::Enter, true);
     (pressed, rect)
 }
 

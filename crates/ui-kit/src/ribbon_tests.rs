@@ -2,6 +2,26 @@
 //! panel row returns.
 use super::*;
 
+#[test]
+fn fixed_touch_actions_never_cover_scrollable_tabs() {
+    for width in 100..=1400 {
+        let row = Rect::from_min_size(egui::pos2(92.0, 12.0), vec2(width as f32, TOUCH_TARGET + 2.0 * CARD_INSET));
+        for label in [None, Some(80.0), Some(164.0), Some(480.0)] {
+            let (strip, labels, fold) = touch_slots(row, label);
+            assert!(row.contains_rect(strip));
+            if let Some(fold) = fold {
+                assert!(row.contains_rect(fold) && fold.width() >= TOUCH_TARGET);
+                assert!(strip.right() <= fold.left());
+                if let Some(labels) = labels {
+                    assert!(row.contains_rect(labels));
+                    assert!(strip.right() <= labels.left() && labels.right() < fold.left());
+                    assert!(strip.width() >= 3.0 * TOUCH_TARGET);
+                }
+            }
+        }
+    }
+}
+
 fn sizes(buttons: &[usize]) -> Vec<PanelSize> {
     buttons
         .iter()
@@ -471,6 +491,49 @@ impl TabsRig {
 /// A click on a tab selects it (saying whether it was the selected one), a right-click asks for
 /// the menu, the + button for its menu at its rect, and a button that is ready runs while one
 /// that is not runs nothing; an alias is published at its tab.
+#[test]
+fn touch_tab_menu_selects_an_offscreen_tab() {
+    if !TOUCH {
+        return;
+    }
+    let ctx = crate::test_support::context();
+    let t = Tokens::get();
+    let accent = solidcraft_theme::TabAccent::for_ramp(&t, solidcraft_theme::AccentRamp::Main);
+    let row = Tabs {
+        tabs: ["Model", "Surface", "Assemble", "Insert", "Inspect", "Annotate"]
+            .iter()
+            .map(|name| Tab { id: name, label: name, accent, contextual: false, aliases: &[] })
+            .collect(),
+        active: "Model",
+        add: Some("Tabs"),
+        menu_open_from: &|_| false,
+        search_width: 0.0,
+        buttons: Vec::new(),
+        floating: true,
+        underline: None,
+        handles: TAB_HANDLES,
+    };
+    let frame = |events| {
+        solidcraft_ui_registry::clear_handles();
+        let input =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390.0, 800.0))), events, focused: true, ..Default::default() };
+        let mut actions = Vec::new();
+        crate::test_support::raw_frame(&ctx, input, |ui| {
+            actions = tabs(ui, &row, Rect::from_min_size(Pos2::ZERO, vec2(206.0, TAB_ROW_HEIGHT))).actions;
+        });
+        actions
+    };
+    frame(Vec::new());
+    assert!(solidcraft_ui_registry::rect_of("t:tab_rect:Annotate").is_none());
+    let more = solidcraft_ui_registry::handle_at("t:action:all_tabs").unwrap();
+    frame(crate::test_support::pointer(more, true));
+    frame(crate::test_support::pointer(more, false));
+    frame(Vec::new());
+    let item = solidcraft_ui_registry::handle_at("menu:Annotate").unwrap();
+    frame(crate::test_support::pointer(item, true));
+    assert_eq!(frame(crate::test_support::pointer(item, false)), [TabAction::Select { index: 5, already: false }]);
+}
+
 #[test]
 fn the_tab_row_returns_what_was_clicked() {
     let rig = TabsRig::new();

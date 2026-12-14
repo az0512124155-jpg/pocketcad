@@ -15,13 +15,13 @@ fn unit(a: f32) -> Vec2 {
 
 /// Two equally sampled boundaries; their ends are joined by parallel straight sides.
 /// The four joins are circular arcs of the theme radius, tangent to both adjacent edges.
-fn boundaries(k: usize) -> (Vec<Pos2>, Vec<Pos2>) {
+fn boundaries(k: usize, step: f32) -> (Vec<Pos2>, Vec<Pos2>) {
     // The outer and inner circles are functional geometry; only the corner joins vary.
     // Bound the radius so the inner arc remains ordered, even for hostile theme data.
     let corner = f32::from(Tokens::get().radius_xl.saturating_sub(1)).min(12.0);
-    let am = -FRAC_PI_2 + (k % 8) as f32 * FRAC_PI_4;
-    let a0 = am - FRAC_PI_4 / 2.0;
-    let a1 = am + FRAC_PI_4 / 2.0;
+    let am = -FRAC_PI_2 + k as f32 * step;
+    let a0 = am - step / 2.0;
+    let a1 = am + step / 2.0;
     let d = GAP / 2.0 + corner;
     let ro = RADIAL_RADIUS - corner;
     let ri = INNER + corner;
@@ -49,11 +49,11 @@ fn boundaries(k: usize) -> (Vec<Pos2>, Vec<Pos2>) {
     (outer, inner)
 }
 
-fn contains(k: usize, at: Vec2) -> bool {
+pub(crate) fn contains(k: usize, at: Vec2, step: f32) -> bool {
     if !at.is_finite() || !(INNER..=RADIAL_RADIUS).contains(&at.length()) {
         return false;
     }
-    let (outer, inner) = boundaries(k);
+    let (outer, inner) = boundaries(k, step);
     let outline: Vec<_> = outer.into_iter().chain(inner.into_iter().rev()).collect();
     let Some(last) = outline.last() else {
         return false;
@@ -72,8 +72,8 @@ fn contains(k: usize, at: Vec2) -> bool {
     inside
 }
 
-fn paint_sector(p: &egui::Painter, center: Pos2, k: usize, fill: Color32, stroke: Stroke) {
-    let (outer, inner) = boundaries(k);
+fn paint_sector(p: &egui::Painter, center: Pos2, k: usize, step: f32, fill: Color32, stroke: Stroke) {
+    let (outer, inner) = boundaries(k, step);
     let mut mesh = egui::Mesh::default();
     for (o, i) in outer.iter().zip(&inner) {
         mesh.colored_vertex(*o + center.to_vec2(), fill);
@@ -90,6 +90,10 @@ fn paint_sector(p: &egui::Painter, center: Pos2, k: usize, fill: Color32, stroke
 }
 
 pub fn radial_menu(ui: &mut Ui, center: Pos2, items: &[Item], hot: Option<usize>) -> Option<Item> {
+    ring(ui, center, items, hot, FRAC_PI_4)
+}
+
+pub(crate) fn ring(ui: &mut Ui, center: Pos2, items: &[Item], hot: Option<usize>, step: f32) -> Option<Item> {
     let t = Tokens::get();
     let accent = solidcraft_theme::TabAccent::current(ui.ctx());
     let mut picked = None;
@@ -104,10 +108,11 @@ pub fn radial_menu(ui: &mut Ui, center: Pos2, items: &[Item], hot: Option<usize>
             &painter,
             center,
             k,
+            step,
             if lit { accent.soft } else { t.dialog_body },
             Stroke::new(if lit { 1.6 } else { 1.0 }, if lit { accent.color } else { t.dialog_border }),
         );
-        let a = -FRAC_PI_2 + k as f32 * FRAC_PI_4;
+        let a = -FRAC_PI_2 + k as f32 * step;
         let at = center + unit(a) * 104.0;
         let target = Rect::from_center_size(at, vec2(t.space_24 * 2.0 + t.space_12, t.space_24 + t.space_16 + t.space_2));
         let response = ui.interact(target, ui.scope_id().with(("radial", k)), Sense::hover());
@@ -127,7 +132,7 @@ pub fn radial_menu(ui: &mut Ui, center: Pos2, items: &[Item], hot: Option<usize>
         let galley = painter.layout_job(job);
         painter.galley(at + vec2(-galley.size().x / 2.0, t.space_10), galley, ink);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-        if lit && ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| contains(k, p - center))) {
+        if lit && ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| contains(k, p - center, step))) {
             picked = Some(item.clone());
         }
     }
@@ -155,6 +160,21 @@ pub fn radial_menu(ui: &mut Ui, center: Pos2, items: &[Item], hot: Option<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+    const STEP: f32 = FRAC_PI_4;
+    #[test]
+    fn tablet_ring_has_four_independent_targets() {
+        for k in 0..4 {
+            let angle = -FRAC_PI_2 + k as f32 * FRAC_PI_2;
+            let at = unit(angle) * 104.0;
+            assert!(super::contains(k, at, FRAC_PI_2));
+            assert!(!super::contains(k, Vec2::ZERO, FRAC_PI_2));
+            assert!(!super::contains(k, unit(angle + FRAC_PI_4) * 104.0, FRAC_PI_2));
+            assert!(!super::contains((k + 1) % 4, at, FRAC_PI_2));
+        }
+    }
+    fn contains(k: usize, at: Vec2) -> bool {
+        super::contains(k, at, STEP)
+    }
 
     #[test]
     fn radial_clicks_ignore_the_disc_gaps_outside_and_nonfinite_positions() {
@@ -170,8 +190,8 @@ mod tests {
     #[test]
     fn neighbouring_sectors_have_parallel_four_point_gaps_and_four_round_corners() {
         for k in 0..8 {
-            let (outer, inner) = boundaries(k);
-            let (next_outer, next_inner) = boundaries(k + 1);
+            let (outer, inner) = boundaries(k, STEP);
+            let (next_outer, next_inner) = boundaries(k + 1, STEP);
             // These are the actual ends of the straight sides, at both ends of the ring.
             let outer_gap = outer.last().unwrap().distance(next_outer.first().copied().unwrap());
             let inner_gap = inner.last().unwrap().distance(next_inner.first().copied().unwrap());
@@ -201,7 +221,7 @@ mod tests {
         for radius in [0, 1, 2, 16, 32] {
             let _theme = solidcraft_theme::scoped_tokens(Tokens { radius_xl: radius, ..Tokens::dark() });
             for k in 0..8 {
-                let (outer, inner) = boundaries(k);
+                let (outer, inner) = boundaries(k, STEP);
                 assert_eq!(outer.len(), inner.len());
                 assert!(outer.iter().chain(&inner).all(|p| p.is_finite()));
                 let a = -FRAC_PI_2 + k as f32 * FRAC_PI_4;

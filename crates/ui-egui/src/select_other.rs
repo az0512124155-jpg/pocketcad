@@ -911,19 +911,22 @@ pub fn open(app: &mut SolveApp, at: Pos2, held: Held) -> bool {
     open_with(app, &proj, at, held)
 }
 
-/// A finger or pen held still on a face picks that face and opens the quick menu beside it, with
-/// the modeling commands for it (Press Pull, Extrude, Fillet, ...). Anything else under it keeps
-/// the list, so the person chooses.
-fn open_touch_hold(app: &mut SolveApp, proj: &Proj, at: Pos2, held: Held) -> bool {
+/// Show the four modeling actions while the finger is still down. A sketch,
+/// a pick requested by a dialog or empty space keeps its usual hold gesture.
+fn open_face_ring(app: &mut SolveApp, proj: &Proj, at: Pos2) -> bool {
+    if app.dialog.is_some() || app.tool.is_some() || app.session.active_sketch.is_some() {
+        return false;
+    }
     crate::browser::prepare_body_paths(app);
     let (rows, _) = rows_capped(app, proj, at, app.preferences.select_other_hidden);
-    let Some(face) = rows.iter().find(|row| matches!(row.category, Category::Faces)) else {
-        return open_with(app, proj, at, held);
+    let Some(face) = rows.iter().find(|row| matches!(row.sel, Sel::Face { .. })) else {
+        return false;
     };
     apply(app, face, false, false);
     // The selection changed by this pick, not by a click: the quick menu must not close again.
     app.menu.quick.seen = app.session.selection.clone();
-    crate::quick_menu::open(app, at);
+    crate::context_menu::open_for(app, at, crate::context_menu::Target::Quick);
+    app.menu.face_ring = app.viewport.context_menu.is_some() && app.menu.target == crate::context_menu::Target::Quick;
     true
 }
 
@@ -1136,6 +1139,7 @@ pub fn track_hold(
     down: bool,
     hover: Option<Pos2>,
     navigating: bool,
+    canvas_long_touch: bool,
 ) -> (bool, bool) {
     let consumed = app.viewport.select_other.held;
     let now = ctx.input(|i| i.time);
@@ -1157,8 +1161,18 @@ pub fn track_hold(
             app.viewport.select_other.hold = hover.map(|p| (p, now, held, by));
         }
     }
-    let mut opened = false;
-    if let Some((p0, t0, held, by)) = app.viewport.select_other.hold {
+    // Android may deliver the first hover after pointer-down. In that case the
+    // canvas can recognize a long touch even though we missed the initial pick.
+    let mut opened = canvas_long_touch
+        && !navigating
+        && !consumed
+        && free(app, By::Finger)
+        && ctx.input(|i| i.multi_touch().is_none())
+        && hover.is_some_and(|p| !crate::canvas::owns_pointer(app, proj, p) && open_face_ring(app, proj, p));
+    if opened {
+        app.viewport.select_other.hold = None;
+        app.viewport.select_other.held = true;
+    } else if let Some((p0, t0, held, by)) = app.viewport.select_other.hold {
         let slop = if by == By::Mouse { ctx.options(|o| o.input_options.max_click_dist) } else { TOUCH_HOLD_SLOP };
         if !down || navigating || !free(app, by) || hover.is_some_and(|p| p.distance(p0) > slop) {
             app.viewport.select_other.hold = None;
@@ -1173,6 +1187,8 @@ pub fn track_hold(
             } else {
                 if by == By::Mouse {
                     opened = open_with(app, proj, p0, held);
+                } else if open_face_ring(app, proj, p0) {
+                    opened = true;
                 } else {
                     app.viewport.select_other.armed = Some((p0, held, by, HoldContext::of(app)));
                 }
@@ -1201,7 +1217,7 @@ pub fn track_hold(
                 // tap there would be.
                 crate::tools::on_click(app, proj, p0, held.shift);
             } else if !down && !area {
-                opened = open_touch_hold(app, proj, p0, held);
+                opened = open_with(app, proj, p0, held);
             }
         }
     }
@@ -1214,7 +1230,7 @@ pub fn track_hold(
 
 /// An armed hold owns one pointer's motion; a second finger can still start navigation.
 pub(crate) fn holding(app: &SolveApp) -> bool {
-    app.viewport.select_other.armed.is_some()
+    app.viewport.select_other.armed.is_some() || (app.menu.face_ring && app.viewport.context_menu.is_some())
 }
 
 /// The popup belongs to the focused modeling view. Other views have their own canvas feedback.

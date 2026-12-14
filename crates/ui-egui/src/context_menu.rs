@@ -284,6 +284,8 @@ pub struct MenuState {
     pub target: Target,
     /// The radial ring is shown (viewport menus).
     pub radial: bool,
+    /// A face held by a finger or stylus has a four-sector menu.
+    pub face_ring: bool,
     /// `ui.menu` asked to open at a point once the pointer got there.
     pending: Option<(Pos2, Target)>,
     /// An inline rename in progress.
@@ -794,6 +796,7 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
         Target::Toolbar => crate::toolbar_custom::toolbar_items(app),
         Target::WorkspaceOptions => crate::workspace::options_items(app),
         Target::AppBar { id } => crate::app_bar_custom::items(app, id.as_deref()),
+        Target::Quick if app.menu.face_ring => Vec::new(),
         Target::Quick => crate::quick_menu::items(app),
         Target::HistoryControls => crate::timeline::transport_items(app),
         Target::Timeline2dOptions => crate::timeline_2d::option_items(app),
@@ -3474,6 +3477,20 @@ pub fn dismiss_if_browser_took(app: &mut SolveApp) {
     app.set_status(tr!(app, "ui.context_menu_browser_took").to_owned(), false);
 }
 
+fn face_actions(app: &SolveApp) -> [Item; 4] {
+    [cmd(app, "solid.extrude", "Extrude"), cmd(app, "solid.shell", "Shell"), cmd(app, "solid.fillet", "Fillet"), cmd(app, "solid.hole", "Hole")]
+}
+
+fn active_actions(app: &SolveApp) -> Vec<Item> {
+    if app.menu.face_ring && app.menu.target == Target::Quick {
+        face_actions(app).into()
+    } else if radial_active(app) {
+        radial_items(app)
+    } else {
+        Vec::new()
+    }
+}
+
 fn radial_active(app: &SolveApp) -> bool {
     app.menu.radial && app.preferences.radial_context_menu && !crate::mouse_gesture::active(app)
 }
@@ -3485,6 +3502,7 @@ pub(crate) fn open_while_placing_radial(app: &SolveApp) -> bool {
 }
 
 fn open_target(app: &mut SolveApp, at: Pos2, target: Target) {
+    app.menu.face_ring = false;
     app.menu.radial = target == Target::Viewport && app.preferences.radial_context_menu && !crate::mouse_gesture::active(app);
     app.menu.target = target;
     app.menu.opener = None;
@@ -3562,6 +3580,7 @@ pub fn open_from(app: &SolveApp, opener: Rect, target: &Target) -> bool {
 }
 
 pub fn close(app: &mut SolveApp) {
+    app.menu.face_ring = false;
     app.viewport.context_menu = None;
     app.menu.ink_sketch = None;
     app.menu.profile_sketch = None;
@@ -3682,7 +3701,7 @@ pub fn describe(app: &SolveApp) -> Value {
     let Some(at) = app.viewport.context_menu else {
         return json!({ "open": false, "pending": app.menu.pending.is_some() });
     };
-    let mut radial = if radial_active(app) { radial_items(app) } else { Vec::new() };
+    let mut radial = active_actions(app);
     show_current_keys(app, &mut radial);
     let mut rows = items(app, &app.menu.target);
     show_current_keys(app, &mut rows);
@@ -3730,7 +3749,7 @@ pub fn entries(app: &SolveApp, target: &Target) -> Vec<Item> {
 pub fn pick(app: &mut SolveApp, key: &str) -> Result<Value, String> {
     let Some(at) = app.viewport.context_menu else { return Err("no menu is open".into()) };
     let target = app.menu.target.clone();
-    let mut all = if radial_active(app) { radial_items(app) } else { Vec::new() };
+    let mut all = active_actions(app);
     all.extend(entries(app, &target));
     let item =
         all.into_iter().find(|i| !i.is_sep() && !i.is_heading() && (i.id == key || i.label == key)).ok_or_else(|| format!("no menu item `{key}`"))?;
@@ -3813,12 +3832,15 @@ fn show_menu(app: &mut SolveApp, ctx: &egui::Context) {
     let pointer = ctx.pointer_hover_pos();
     let just_opened = !std::mem::replace(&mut app.menu.shown, true);
     let id = egui::Id::unique("sc_context_menu");
-    let output = if app.menu.radial {
+    let face_ring = target == Target::Quick && app.menu.face_ring;
+    let output = if face_ring {
+        Menu::face_ring(ctx, id, at, &face_actions(app), just_opened)
+    } else if app.menu.radial {
         Menu::marking_popup(ctx, id, at, &list, &radial_items(app), just_opened)
     } else {
         Menu::popup(ctx, id, app.menu.opener.map_or(MenuAnchor::Point(at), MenuAnchor::Rect), &list, just_opened)
     };
-    if target == Target::Quick && output.depth == 0 && output.rect.is_some_and(|rect| crate::quick_menu::left(rect, pointer)) {
+    if !face_ring && target == Target::Quick && output.depth == 0 && output.rect.is_some_and(|rect| crate::quick_menu::left(rect, pointer)) {
         close(app);
         return;
     }

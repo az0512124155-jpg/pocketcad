@@ -1,4 +1,4 @@
-//! Save As and Export destinations while Android has no save dialog.
+//! Resolve the Android name dialog result without overwriting an existing export.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};

@@ -31,6 +31,7 @@ const PAD_WIDTH: f32 = 220.0;
 struct State {
     /// The focused field tapped with a finger or a pen: it may have its pad or the keyboard.
     tapped: Option<egui::Id>,
+    replace: Option<egui::Id>,
     /// The value field whose pad gave way to the system keyboard.
     keyboard: Option<egui::Id>,
     /// egui's focus rule from before the pad showed: a tap on the pad keeps the field's keyboard.
@@ -69,6 +70,7 @@ pub(crate) fn hold(app: &mut SolveApp, ctx: &egui::Context) {
     let focused = ctx.memory(|memory| memory.focused());
     s.tapped = s.tapped.filter(|id| Some(*id) == focused);
     s.keyboard = s.keyboard.filter(|id| Some(*id) == focused);
+    s.replace = s.replace.filter(|id| Some(*id) == focused && by_hand);
     let mut pad = None;
     if let Some(id) = focused.filter(|_| by_hand) {
         // Not `read_response`: working out a response gives up the field's keyboard on a press
@@ -76,6 +78,11 @@ pub(crate) fn hold(app: &mut SolveApp, ctx: &egui::Context) {
         let field = ctx.viewport(|v| v.this_pass.widgets.get(id).or_else(|| v.prev_pass.widgets.get(id)).map(|w| w.rect));
         let tap = ctx.input(|i| (i.pointer.any_pressed() || i.pointer.any_released()).then(|| i.pointer.interact_pos()).flatten());
         if tap.zip(field).is_some_and(|(p, r)| r.contains(p)) {
+            if s.tapped != Some(id) {
+                s.replace = Some(id);
+            } else if ctx.input(|i| i.pointer.any_pressed()) {
+                s.replace = None;
+            }
             s.tapped = Some(id);
         }
         let wants_pad = s.tapped == Some(id) && s.keyboard != Some(id) && crate::ui_kit::focused_value_field(ctx) == Some(id);
@@ -85,7 +92,17 @@ pub(crate) fn hold(app: &mut SolveApp, ctx: &egui::Context) {
             if key == Some(PadKey::Keyboard) {
                 s.keyboard = Some(id);
             }
-            app.synthetic.extend(key.map(pad_events).unwrap_or_default());
+            if let Some(key) = key {
+                // Reassert the selection after the keypad tap. A focus transition may
+                // have collapsed it since the editor was opened.
+                if s.replace.take() == Some(id)
+                    && ctx.data(|data| data.get_temp::<bool>(id.with("pad_literal"))).unwrap_or(true)
+                    && matches!(key, PadKey::Insert(text) if text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '(')))
+                {
+                    app.synthetic.extend(select_all_events());
+                }
+                app.synthetic.extend(pad_events(key));
+            }
         }
         if s.tapped != Some(id) || pad.is_some() {
             ctx.output_mut(|o| o.ime = None);
@@ -121,26 +138,78 @@ pub(crate) fn hold(app: &mut SolveApp, ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(state_id(), s));
 }
 
-/// The pad under `field` (above it when there's no room below), kept on screen; the key tapped,
-/// and where the pad is.
+/// Prefer the open side of the inspector so the edited field and adjacent rows remain visible.
+fn pad_position(screen: Rect, field: Rect, size: egui::Vec2, gap: f32) -> Pos2 {
+    let left = field.left() - gap - size.x;
+    let right = field.right() + gap;
+    let below = field.bottom() + gap;
+    let above = field.top() - gap - size.y;
+    let side_y = (field.center().y - size.y * 0.5).min(screen.bottom() - size.y).max(screen.top());
+    if left >= screen.left() && (field.center().x >= screen.center().x || right + size.x > screen.right()) {
+        return Pos2::new(left, side_y);
+    }
+    if right + size.x <= screen.right() {
+        return Pos2::new(right, side_y);
+    }
+    let x = field.left().min(screen.right() - size.x).max(screen.left());
+    let y = if below + size.y <= screen.bottom() || (above < screen.top() && field.center().y < screen.center().y) {
+        below.min(screen.bottom() - size.y)
+    } else {
+        above
+    };
+    Pos2::new(x, y.max(screen.top()))
+}
+
+#[test]
+fn pad_stays_visible_and_clear_of_the_field_when_space_permits() {
+    for (w, h, pw, ph) in [(1280.0, 800.0, 322.0, 246.0), (720.0, 360.0, 322.0, 246.0), (390.0, 844.0, 230.0, 342.0)] {
+        let screen = Rect::from_min_size(Pos2::new(8.0, 22.0), vec2(w, h));
+        let size = vec2(pw, ph);
+        for i in 0..=10 {
+            for j in 0..=10 {
+                let field = Rect::from_min_size(screen.min + vec2((w - 120.0) * i as f32 / 10.0, (h - 44.0) * j as f32 / 10.0), vec2(120.0, 44.0));
+                let pad = Rect::from_min_size(pad_position(screen, field, size, 4.0), size);
+                assert!(screen.expand(0.01).contains_rect(pad));
+                let space = field.left() - screen.left() >= pw + 4.0
+                    || screen.right() - field.right() >= pw + 4.0
+                    || field.top() - screen.top() >= ph + 4.0
+                    || screen.bottom() - field.bottom() >= ph + 4.0;
+                assert!(!space || !pad.intersects(field));
+            }
+        }
+    }
+}
+
 fn show_pad(ctx: &egui::Context, field: Rect) -> (Option<PadKey>, Rect) {
-    let area = egui::Id::unique("sc_number_pad_area");
     let t = Tokens::get();
-    let size = ctx.memory(|m| m.area_rect(area)).map_or(vec2(PAD_WIDTH, 8.0 * 44.0), |r| r.size());
     let screen = ctx.content_rect();
     let gap = t.space_4;
-    let below = field.bottom() + gap;
-    let y = if below + size.y <= screen.bottom() { below } else { (field.top() - gap - size.y).max(screen.top()) };
-    let x = field.left().min(screen.right() - size.x).max(screen.left());
-    let shown = Container::new(ctx, Surface::Popup).area(area).fixed_pos(Pos2::new(x, y)).order(egui::Order::Foreground).show(ctx, |ui| {
+    let estimate_for = |width: f32, rows: f32| vec2(width + 2.0 * gap + 2.0, rows * 44.0 + (rows + 1.0) * gap + 2.0);
+    let broad = estimate_for(312.0, 5.0);
+    let narrow = estimate_for(PAD_WIDTH, 7.0);
+    let fits = |size| {
+        let pad = Rect::from_min_size(pad_position(screen, field, size, gap), size);
+        screen.contains_rect(pad) && !pad.intersects(field)
+    };
+    let prefer_wide = screen.width() >= 640.0 || screen.height() < 420.0;
+    let wide = screen.width() >= broad.x && (prefer_wide && fits(broad) || !fits(narrow));
+    let (width, estimate) = if wide { (312.0, broad) } else { (PAD_WIDTH, narrow) };
+    let area = egui::Id::unique("sc_number_pad_area").with(wide);
+    let size = ctx.memory(|m| m.area_rect(area)).map_or(estimate, |r| r.size());
+    let pos = pad_position(screen, field, size, gap);
+    let shown = Container::new(ctx, Surface::Popup).area(area).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
         let frame = Container::popup_frame(ui.style()).fill(t.dialog_body).inner_margin(t.space_4);
         Container::show_backing(ui, frame, |ui| {
-            ui.set_width(PAD_WIDTH);
+            ui.set_width(width);
             crate::ui_kit::number_pad(ui).0
         })
         .inner
     });
     (shown.inner, shown.response.rect)
+}
+
+fn select_all_events() -> [Event; 2] {
+    [true, false].map(|pressed| Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND })
 }
 
 /// The keys a pad key stands for.
@@ -213,7 +282,7 @@ mod tests {
         crate::test_support::click(&mut h, "dialog:Distance");
         h.frames(2);
         assert!(h.output.ime.is_none() && pad_key("8").is_some(), "tapped: the pad, still no system keyboard");
-        for label in ["Clear", "1", "2"] {
+        for label in ["1", "2"] {
             let at = pad_key(label).unwrap_or_else(|| panic!("the pad's {label} key"));
             h.step(&json!({"click": at})).unwrap();
             h.frames(1);

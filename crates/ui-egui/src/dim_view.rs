@@ -2426,6 +2426,9 @@ fn edit_box(app: &mut SolveApp, ctx: &egui::Context) {
                     let settled = e.shown == Some(anchor);
                     e.owned |= settled && r.hovered() && ui.input(|i| i.pointer.any_pressed());
                     solidcraft_theme::TabAccent::number_focus(ui, &r);
+                    if e.sheet.is_none() {
+                        crate::ui_kit::touch_replace(ui, &r, Some(&e.expr));
+                    }
                     if r.has_focus() {
                         e.selection = egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range());
                     }

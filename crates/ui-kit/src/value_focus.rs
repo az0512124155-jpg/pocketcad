@@ -80,6 +80,7 @@ pub(crate) fn add_number<'a>(
         });
     }
     let response = ui.add(drag);
+    crate::fields::touch_replace(ui, &response, None);
     note_value_focus(ui.ctx(), &response);
     let (pass, focus) = (ui.ctx().cumulative_pass_nr(), ui.memory(|memory| memory.has_focus(id)));
     ui.data_mut(|data| {

@@ -1,0 +1,29 @@
+{
+  "en": {
+    "tablet.begin": "Start with a rectangle or circle.",
+    "tablet.close": "Connect the open ends to create a profile.",
+    "tablet.tie": "Use Tie Ends to join touching endpoints.",
+    "tablet.loop": "Draw a closed loop with normal lines.",
+    "tablet.solve": "Resolve the sketch conflicts first.",
+    "tablet.ready": "Closed profile ready. Tap Extrude.",
+    "tablet.choose": "Tap Extrude, then select the regions."
+  },
+  "he": {
+    "tablet.begin": "התחל במלבן או בעיגול.",
+    "tablet.close": "חבר את הקצוות הפתוחים כדי לסגור את הצורה.",
+    "tablet.tie": "השתמש בחיבור קצוות כדי לאחד נקודות שנוגעות זו בזו.",
+    "tablet.loop": "צייר צורה סגורה בקווים רגילים.",
+    "tablet.solve": "פתור תחילה את הסתירות בסקיצה.",
+    "tablet.ready": "הצורה סגורה. אפשר ללחוץ על Extrude.",
+    "tablet.choose": "לחץ על Extrude ואז בחר את האזורים."
+  },
+  "de": {
+    "tablet.begin": "Mit Rechteck oder Kreis beginnen.",
+    "tablet.close": "Offene Enden für ein Profil verbinden.",
+    "tablet.tie": "Berührende Endpunkte verbinden.",
+    "tablet.loop": "Geschlossene Kontur mit normalen Linien zeichnen.",
+    "tablet.solve": "Zuerst Skizzenkonflikte lösen.",
+    "tablet.ready": "Profil bereit zum Extrudieren.",
+    "tablet.choose": "Extrudieren antippen, dann Bereiche wählen."
+  }
+}

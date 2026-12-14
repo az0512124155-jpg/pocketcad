@@ -1751,6 +1751,13 @@ fn a_finger_held_still_on_a_face_opens_the_quick_menu() {
     hold_then_drag(&mut h, p, p, false);
     assert!(!crate::select_other::is_open(&h.app), "the face opened the list");
     assert!(h.app.viewport.context_menu.is_some(), "the quick menu did not open");
+    assert!(h.app.menu.face_ring);
+    let menu = crate::context_menu::describe(&h.app);
+    assert_eq!(menu["radial"].as_array().unwrap().len(), 4);
+    assert!(menu["items"].as_array().unwrap().is_empty());
+    for id in ["solid.extrude", "solid.shell", "solid.fillet", "solid.hole"] {
+        assert!(crate::scenario::rect_of(&format!("radial:{id}")).is_some(), "{id}");
+    }
     assert!(matches!(h.app.session.selection.first(), Some(Sel::Face { .. })), "{:?}", h.app.session.selection);
 }
 
