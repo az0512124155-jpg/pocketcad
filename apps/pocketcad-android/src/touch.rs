@@ -30,6 +30,15 @@ pub(crate) fn safe_area(size: egui::Vec2, scale: f32, bounds: [i32; 4]) -> egui:
     egui::SafeAreaInsets(egui::epaint::MarginF32 { left, top, right: (size.x - right).max(0.0), bottom: (size.y - bottom).max(0.0) })
 }
 
+/// egui's root UI spans the whole surface, even when input has safe-area insets.
+/// Constrain the editor and its clip together without translating pointer events.
+pub(crate) fn content_ui(ui: &mut egui::Ui) -> egui::Ui {
+    let rect = ui.ctx().content_rect().intersect(ui.max_rect());
+    let mut content = ui.new_child(egui::UiBuilder::new().id_salt("android_content").max_rect(rect));
+    content.shrink_clip_rect(rect);
+    content
+}
+
 /// egui-winit emits PointerGone without a release when the primary touch cancels.
 pub(crate) fn cancel_pointer(ctx: &Context, raw: &mut RawInput) {
     let mut start = 0;
@@ -85,6 +94,31 @@ mod tests {
         assert_eq!([ime.left, ime.top, ime.right, ime.bottom], [2.0, 30.0, 2.0, 344.0]);
         for bounds in [[0; 4], [0, 0, 1170, 2532], [0, 48, 2560, 1536], [8, 8, 4, 4]] {
             assert_eq!(super::safe_area(phone, 3.0, bounds).0, egui::epaint::MarginF32::default());
+        }
+    }
+
+    #[test]
+    fn editor_uses_content_bounds_once_and_expands_again_after_the_keyboard_closes() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        for (bounds, expected) in [
+            ([0, 48, 2560, 1536], egui::Rect::from_min_max(egui::pos2(0.0, 24.0), egui::pos2(1280.0, 768.0))),
+            ([42, 48, 2560, 880], egui::Rect::from_min_max(egui::pos2(21.0, 24.0), egui::pos2(1280.0, 440.0))),
+            ([0, 0, 2560, 1600], screen),
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                safe_area_insets: Some(super::safe_area(screen.size(), 2.0, bounds)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut content = super::content_ui(ui);
+                assert_eq!(content.available_rect_before_wrap(), expected);
+                assert_eq!(content.clip_rect(), expected);
+                assert_eq!(content.ctx().viewport_rect(), screen);
+                assert_eq!(super::content_ui(&mut content).max_rect(), expected);
+            });
+            output.textures_delta.clear();
         }
     }
 

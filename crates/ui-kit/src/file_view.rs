@@ -138,10 +138,13 @@ impl FileView {
         })
     }
 
-    pub fn grid(ui: &mut Ui, id: &str, min_width: f32, count: usize, mut cell: impl FnMut(&mut Ui, usize, f32)) {
-        let t = Tokens::get();
-        let gap = t.file_grid_gap;
-        let (columns, width) = grid_geometry(ui.available_width(), min_width, count);
+    pub fn grid(ui: &mut Ui, id: &str, min_width: f32, count: usize, cell: impl FnMut(&mut Ui, usize, f32)) {
+        let geometry = grid_geometry(ui.available_width(), min_width, count, false);
+        Self::grid_cells(ui, id, geometry, count, cell);
+    }
+
+    fn grid_cells(ui: &mut Ui, id: &str, (columns, width): (usize, f32), count: usize, mut cell: impl FnMut(&mut Ui, usize, f32)) {
+        let gap = Tokens::get().file_grid_gap;
         ui.push_id(id, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row in (0..count).step_by(columns) {
@@ -532,11 +535,11 @@ impl FileView {
     }
 
     pub fn sample_grid(ui: &mut Ui, id: &str, samples: &[SampleCard<'_>]) -> Vec<Response> {
-        let (columns, width) = grid_geometry(ui.available_width(), Self::sample_min_width(), samples.len());
+        let (columns, width) = grid_geometry(ui.available_width(), Self::sample_min_width(), samples.len(), crate::ribbon::TOUCH);
         let heights: Vec<f32> =
             samples.chunks(columns).map(|row| row.iter().map(|sample| sample_height(ui, width, sample)).fold(0.0, f32::max)).collect();
         let mut responses = Vec::with_capacity(samples.len());
-        Self::grid(ui, id, Self::sample_min_width(), samples.len(), |ui, index, width| {
+        Self::grid_cells(ui, id, (columns, width), samples.len(), |ui, index, width| {
             if let Some(sample) = samples.get(index) {
                 let height = heights.get(index / columns).copied().unwrap_or(0.0);
                 responses.push(sample_card_with_height(ui, &format!("{id}:{index}"), width, sample, height));
@@ -722,12 +725,27 @@ fn recovery_panel(
     .inner
 }
 
-fn grid_geometry(available: f32, min_width: f32, count: usize) -> (usize, f32) {
+fn grid_geometry(available: f32, min_width: f32, count: usize, balance: bool) -> (usize, f32) {
     let gap = Tokens::get().file_grid_gap;
     let available = dimension(available);
     let columns = (((available + gap) / (dimension(min_width).max(1.0) + gap)).floor() as usize).max(1).min(count.max(1));
+    // Keep the same number of rows, sharing the space instead of stranding a lone sample.
+    let columns = if balance && count > columns { count.div_ceil(count.div_ceil(columns)) } else { columns };
     let width = ((available - gap * columns.saturating_sub(1) as f32) / columns as f32).max(0.0);
     (columns, width)
+}
+
+#[test]
+fn sample_rows_are_balanced_without_an_extra_row_or_clipped_tiles() {
+    let gap = Tokens::get().file_grid_gap;
+    for (available, expected) in [(300.0, 1), (358.0, 2), (680.0, 3), (768.0, 3), (952.0, 3), (1200.0, 6)] {
+        let (columns, width) = grid_geometry(available, FileView::sample_min_width(), 6, true);
+        let (dense, _) = grid_geometry(available, FileView::sample_min_width(), 6, false);
+        assert_eq!(columns, expected);
+        assert_eq!(6_usize.div_ceil(columns), 6_usize.div_ceil(dense));
+        assert!(((width + gap) * columns as f32 - gap - available).abs() < 0.01);
+    }
+    assert_eq!(grid_geometry(0.0, FileView::sample_min_width(), 0, true), (1, 0.0));
 }
 
 fn sample_height(ui: &Ui, width: f32, sample: &SampleCard<'_>) -> f32 {

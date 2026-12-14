@@ -247,6 +247,12 @@ fn install_viewport(app: &mut SolveApp, rs: &eframe::egui_wgpu::RenderState) {
 }
 
 impl eframe::App for Pocket {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // Android draws dark system icons on the uncovered edges, including in dark designs.
+        let fill = if visuals.dark_mode { egui::Visuals::light().panel_fill } else { visuals.panel_fill };
+        fill.to_normalized_gamma_f32()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
         if let Some(error) = self.save_error.borrow_mut().take() {
@@ -265,13 +271,17 @@ impl eframe::App for Pocket {
         if let Some(screen) = raw.screen_rect {
             let bounds = self.window.content_rect();
             let scale = raw.viewport().native_pixels_per_point.map_or_else(|| ctx.pixels_per_point(), |dpi| dpi * ctx.zoom_factor());
-            raw.safe_area_insets = Some(touch::safe_area(screen.size(), scale, [bounds.left, bounds.top, bounds.right, bounds.bottom]));
+            let insets = touch::safe_area(screen.size(), scale, [bounds.left, bounds.top, bounds.right, bounds.bottom]);
+            if ctx.input(|i| i.safe_area_insets()) != insets {
+                log::info!("PocketCAD content bounds: {:?}", screen - insets);
+            }
+            raw.safe_area_insets = Some(insets);
         }
         touch::cancel_pointer(ctx, raw);
         self.app.raw_input_hook_with_input(ctx, raw, self.pointers.take());
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.app.ui(ui);
+        self.app.ui(&mut touch::content_ui(ui));
         self.app.retain_view_pictures(frame.wgpu_render_state());
         // A field that takes focus by itself (a dimension while sketching, Extrude's distance, a
         // fillet radius) would raise the soft keyboard over half the screen and the next tap would

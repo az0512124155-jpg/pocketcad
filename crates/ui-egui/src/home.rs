@@ -959,7 +959,8 @@ fn rail(app: &SolveApp, touch: bool) -> Vec<start_page::RailItem<'_, FileAction>
                 chosen: FileAction::SavedFiles,
             }));
         }
-        if index == 4 || index == 8 {
+        // Hidden design actions must not leave an empty group on the start screen.
+        if matches!(index, 4 | 8) && !matches!(rail.last(), Some(start_page::RailItem::Separator)) {
             rail.push(start_page::RailItem::Separator);
         }
         // A tablet has no keyboard shortcuts or crash reports, and the design entries (Save, Save As,
