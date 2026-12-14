@@ -7983,9 +7983,9 @@ pub(crate) fn section_clip(
 }
 
 /// Space kept free at the top right of the viewport for the axis view (docked dialogs start below).
-pub(crate) fn axis_view_size(style: crate::prefs::NavigatorStyle) -> f32 {
+pub(crate) fn axis_view_size(style: crate::prefs::NavigatorStyle, available: Rect) -> f32 {
     match style {
-        crate::prefs::NavigatorStyle::Axes if crate::prefs::TABLET_DEFAULTS => 184.0,
+        crate::prefs::NavigatorStyle::Axes if crate::prefs::TABLET_DEFAULTS => crate::view_compass::cube_extent(available.size()),
         crate::prefs::NavigatorStyle::Axes => 116.0,
         crate::prefs::NavigatorStyle::Custom => navigator_controls::SIZE,
     }
@@ -11151,7 +11151,14 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     // gesture to navigate from the press on, so it still cancels the hold at once.
     let navigating_from_press = brush_pointer || mode.is_some() || app.viewport.primary_nav.is_some() || joint_handle_pointer;
     let (held, hold_box) = crate::select_other::track_hold(
-        app, ui.ctx(), &proj, inside && !skip_picking, primary_pressed, primary_down, hover, navigating_from_press,
+        app,
+        ui.ctx(),
+        &proj,
+        inside && !skip_picking,
+        primary_pressed,
+        primary_down,
+        hover,
+        navigating_from_press,
         resp.long_touched() && !skip_picking && !over_panel,
     );
     if crate::select_other::is_open(app) {
@@ -14716,7 +14723,11 @@ fn axis_center(app: &SolveApp, rect: Rect) -> Pos2 {
     let c = axis_rect(app, rect).center();
     // The compass sits a little higher in its reserved box (less margin above, the same on the
     // right); the box itself is unchanged.
-    if crate::view_gizmo::style(app) == crate::prefs::NavigatorStyle::Axes { c - vec2(0.0, AXIS_CENTER_LIFT) } else { c }
+    if !crate::prefs::TABLET_DEFAULTS && crate::view_gizmo::style(app) == crate::prefs::NavigatorStyle::Axes {
+        c - vec2(0.0, AXIS_CENTER_LIFT)
+    } else {
+        c
+    }
 }
 
 /// How far the signed-axis compass is lifted inside its reserved box.
@@ -14738,7 +14749,7 @@ pub(crate) fn axis_rect(app: &SolveApp, rect: Rect) -> Rect {
         .filter(|layout| layout.viewport == rect || layout.viewport == crate::render_workspace::camera_rect(app, rect))
         .map(|layout| layout.axis_view)
         .unwrap_or_else(|| {
-            let size = axis_view_size(crate::view_gizmo::style(app));
+            let size = axis_view_size(crate::view_gizmo::style(app), rect);
             Rect::from_min_size(pos2(rect.right() - size, rect.top()), vec2(size, size))
         });
     // The edge bar leaves the native caption controls visible over the canvas.
@@ -14858,42 +14869,48 @@ pub(crate) fn axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, focus
 }
 
 fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, focused_view: bool) {
-    if !axis_rect(app, rect).is_positive() || !axis_rect(app, rect).is_finite() {
+    let outer = axis_rect(app, rect);
+    if !outer.is_positive() || !outer.is_finite() {
         app.viewport.axis_drag = None;
         crate::scenario::publish_count("axis_view_highlights", 0.0);
         return;
     }
-    crate::scenario::publish_rect("axis_view:outer", axis_rect(app, rect));
+    crate::scenario::publish_rect("axis_view:outer", outer);
     let orbiting = axis_view_orbit(app, ui, rect, false);
     let dragging = ui.ctx().dragged_id().is_some() || ui.ctx().drag_stopped_id().is_some();
-    let compass = crate::view_compass::Compass {
-        clip: rect,
-        centre: axis_center(app, rect),
-        axes: view_axes(&app.cam),
-        hover: (!dragging)
-            .then(|| ui.input(|i| {
-                if crate::prefs::TABLET_DEFAULTS && i.pointer.primary_clicked() {
-                    i.pointer.interact_pos()
-                } else {
-                    i.pointer.hover_pos()
-                }
-            }))
-            .flatten()
-            .filter(|p| {
-                ui.is_enabled()
-                    && rect.contains(*p)
-                    && (ui.rect_contains_pointer(rect)
-                        || (crate::prefs::TABLET_DEFAULTS && ui.input(|i| i.pointer.primary_clicked()) && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())))
-                    && !crate::shell::covered(app, *p)
-            }),
-        orbiting,
-        snap_hint: !app.preferences.free_orbit,
-        home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),
-        turn_around_label: (focused_view && app.preferences.navigator_turn_around).then(|| tr!(app, "ui.navigator_turn_around").to_owned()),
-    };
+    let compass =
+        crate::view_compass::Compass {
+            clip: rect,
+            centre: axis_center(app, rect),
+            axes: view_axes(&app.cam),
+            hover: (!dragging)
+                .then(|| {
+                    ui.input(|i| {
+                        if crate::prefs::TABLET_DEFAULTS && i.pointer.primary_clicked() { i.pointer.interact_pos() } else { i.pointer.hover_pos() }
+                    })
+                })
+                .flatten()
+                .filter(|p| {
+                    ui.is_enabled()
+                        && rect.contains(*p)
+                        && (ui.rect_contains_pointer(rect)
+                            || (crate::prefs::TABLET_DEFAULTS
+                                && ui.input(|i| i.pointer.primary_clicked())
+                                && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())))
+                        && !crate::shell::covered(app, *p)
+                }),
+            orbiting,
+            snap_hint: !app.preferences.free_orbit,
+            home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),
+            turn_around_label: (focused_view && app.preferences.navigator_turn_around).then(|| tr!(app, "ui.navigator_turn_around").to_owned()),
+        };
     // The compass returns a view action; its drag came from `axis_view_orbit` above. Tablet builds
     // show the turning cube instead of the signed axes.
-    let picked = if crate::prefs::TABLET_DEFAULTS { crate::view_compass::show_cube(ui, &compass) } else { crate::view_compass::show(ui, &compass) };
+    let picked = if crate::prefs::TABLET_DEFAULTS {
+        crate::view_compass::show_cube(ui, &compass, outer.width())
+    } else {
+        crate::view_compass::show(ui, &compass)
+    };
     match picked {
         Some(crate::view_compass::ViewAction::Snap { direction, .. }) => {
             // The tip the view already looks from turns it round. The view itself comes from

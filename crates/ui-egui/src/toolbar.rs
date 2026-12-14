@@ -1502,23 +1502,6 @@ fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool>
     } else {
         Vec::new()
     };
-    let (row, toggle_labels, toggle_fold) = if crate::prefs::TABLET_DEFAULTS && !render && !in_ribbon {
-        let show = tr!(app, "pocketcad.show_labels");
-        let hide = tr!(app, "pocketcad.hide_labels");
-        let names = if app.preferences.ribbon_labels { (hide, show) } else { (show, hide) };
-        let offer = !app.preferences.ribbon_tabs_only && !app.policy.locks("ribbon_labels");
-        ribbon::touch_controls(ui, row, app.preferences.ribbon_tabs_only, fold, offer.then_some(names))
-    } else {
-        (row, false, false)
-    };
-    if toggle_labels {
-        app.preferences.ribbon_labels = !app.preferences.ribbon_labels;
-        ui.ctx().request_discard("reflow ribbon labels");
-    }
-    if toggle_fold {
-        app.start("view.ribbon_tabs_only");
-        ui.ctx().request_discard("reflow folded ribbon");
-    }
     let add_tip = tr!(app, "prefs.toolbar_tabs").to_string();
     let out = {
         let row_data = ribbon::Tabs {
@@ -1552,7 +1535,15 @@ fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool>
             underline: matches!(app.ui.tab.as_str(), "SKETCH" | "SHEET METAL").then(|| panel_accent(&t, &app.ui.tab, "")),
             handles: TAB_HANDLES,
         };
-        ribbon::tabs(ui, &row_data, row)
+        if crate::prefs::TABLET_DEFAULTS && !render && !in_ribbon {
+            let show = tr!(app, "pocketcad.show_labels");
+            let hide = tr!(app, "pocketcad.hide_labels");
+            let names = if app.preferences.ribbon_labels { (hide, show) } else { (show, hide) };
+            let offer = !app.preferences.ribbon_tabs_only && !app.policy.locks("ribbon_labels");
+            ribbon::touch_tabs(ui, &row_data, row, app.preferences.ribbon_tabs_only, fold, offer.then_some(names))
+        } else {
+            ribbon::tabs(ui, &row_data, row)
+        }
     };
     // The single editor is drawn on the foreground layer by shortcut_box::show, so it
     // can grow over the ribbon without being clipped to the tab row.
@@ -1575,7 +1566,16 @@ fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool>
             ribbon::TabAction::Add { rect } => {
                 crate::context_menu::toggle_for(app, rect, rect.left_bottom(), crate::context_menu::Target::Toolbar);
             }
-            ribbon::TabAction::Run { id } => app.start(&id),
+            ribbon::TabAction::ToggleLabels => {
+                app.preferences.ribbon_labels = !app.preferences.ribbon_labels;
+                ui.ctx().request_discard("reflow ribbon labels");
+            }
+            ribbon::TabAction::Run { id } => {
+                app.start(&id);
+                if id == "view.ribbon_tabs_only" {
+                    ui.ctx().request_discard("reflow folded ribbon");
+                }
+            }
         }
     }
     clicked

@@ -15,7 +15,7 @@ fn fixed_touch_actions_never_cover_scrollable_tabs() {
                 if let Some(labels) = labels {
                     assert!(row.contains_rect(labels));
                     assert!(strip.right() <= labels.left() && labels.right() < fold.left());
-                    assert!(strip.width() >= 3.0 * TOUCH_TARGET);
+                    assert!(strip.width() >= 4.0 * TOUCH_TARGET);
                 }
             }
         }
@@ -519,7 +519,8 @@ fn touch_tab_menu_selects_an_offscreen_tab() {
             egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390.0, 800.0))), events, focused: true, ..Default::default() };
         let mut actions = Vec::new();
         crate::test_support::raw_frame(&ctx, input, |ui| {
-            actions = tabs(ui, &row, Rect::from_min_size(Pos2::ZERO, vec2(206.0, TAB_ROW_HEIGHT))).actions;
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(280.0, TAB_ROW_HEIGHT));
+            actions = touch_tabs(ui, &row, rect, false, "Collapse", Some(("Show labels", "Hide labels"))).actions;
         });
         actions
     };
@@ -532,6 +533,14 @@ fn touch_tab_menu_selects_an_offscreen_tab() {
     let item = solidcraft_ui_registry::handle_at("menu:Annotate").unwrap();
     frame(crate::test_support::pointer(item, true));
     assert_eq!(frame(crate::test_support::pointer(item, false)), [TabAction::Select { index: 5, already: false }]);
+    frame(Vec::new());
+    assert!(solidcraft_ui_registry::rect_of("ribbon:labels").is_none());
+    frame(crate::test_support::pointer(more, true));
+    frame(crate::test_support::pointer(more, false));
+    frame(Vec::new());
+    let action = solidcraft_ui_registry::handle_at("menu:Show labels").unwrap();
+    frame(crate::test_support::pointer(action, true));
+    assert_eq!(frame(crate::test_support::pointer(action, false)), [TabAction::ToggleLabels]);
 }
 
 #[test]

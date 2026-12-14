@@ -1156,9 +1156,16 @@ pub fn show_with_offers(ui: &mut egui::Ui, data: &AppBar, bar: Rect, content: Re
     }
     let leading = geometry.leading.map(|span| rect(span, ITEM_HEIGHT));
     // Home.
-    let home = rect(geometry.home, ITEM_HEIGHT);
+    // If Home moved to More, the mark is a second route back in one tap.
+    // Respect a deliberately hidden Home and leave the customisation tray alone.
+    let home_on_mark = crate::ribbon::TOUCH && visible("logo") && placed.overflow.iter().any(|id| id == "home") && !editing_active(ui.ctx());
+    let home = if home_on_mark {
+        Rect::from_center_size(pos2(r.left() + geometry.mark, r.center().y), vec2(ITEM_HEIGHT, ITEM_HEIGHT))
+    } else {
+        rect(geometry.home, ITEM_HEIGHT)
+    };
     let idle = data.home.enabled;
-    if visible("home") {
+    if visible("home") || home_on_mark {
         let home_response = ui.interact(home, ui.scope_id().with("appbar_home"), Sense::click_and_drag());
         home_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, data.home.tip));
         for name in h.home {
@@ -1167,14 +1174,23 @@ pub fn show_with_offers(ui: &mut egui::Ui, data: &AppBar, bar: Rect, content: Re
         for name in h.home_rect {
             solidcraft_ui_registry::publish_rect(name, home);
         }
-        paint_item(
-            ui,
-            home,
-            Control::Icon { icon: data.home.icon, size: 18.0, enabled: idle },
-            &home_response,
-            item_opacity(ui.ctx(), "home"),
-            "home",
-        );
+        if home_on_mark {
+            if home_response.has_focus() {
+                paint_focus(ui.painter(), home, ITEM_PILL_RADIUS);
+            }
+            if idle && home_response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        } else {
+            paint_item(
+                ui,
+                home,
+                Control::Icon { icon: data.home.icon, size: 18.0, enabled: idle },
+                &home_response,
+                item_opacity(ui.ctx(), "home"),
+                "home",
+            );
+        }
         if home_response.backing_on_hover_text(data.home.tip).clicked() && idle {
             actions.push(BarAction::Home);
         }

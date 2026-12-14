@@ -1172,6 +1172,8 @@ pub enum TabAction {
     Menu { at: Pos2 },
     /// The + button, at `rect`: open (or close) the app's menu from it.
     Add { rect: Rect },
+    /// The same label switch, whether picked on the strip or from its menu.
+    ToggleLabels,
     /// A button after the search field.
     Run { id: String },
 }
@@ -1228,19 +1230,26 @@ fn touch_slots(row: Rect, label_width: Option<f32>) -> (Rect, Option<Rect>, Opti
     }
     let fold = Rect::from_min_size(pos2(right - side, top), vec2(side, side));
     let labels = label_width
-        .filter(|w| w.is_finite() && *w >= side && row.width() >= *w + 4.0 * side + 3.0 * gap)
+        .filter(|w| w.is_finite() && *w >= side && row.width() >= *w + 5.0 * side + 3.0 * gap)
         .map(|w| Rect::from_min_size(pos2(fold.left() - gap - w, top), vec2(w, side)));
     let mut tabs = row;
     tabs.max.x = labels.unwrap_or(fold).left();
     (tabs, labels, Some(fold))
 }
 
-/// Draw fixed actions outside the scroll area. Returns the remaining strip and clicks.
-pub fn touch_controls(ui: &mut egui::Ui, row: Rect, folded: bool, fold_tip: &str, labels: Option<(&str, &str)>) -> (Rect, bool, bool) {
+/// Put the optional label switch in the tab menu when it would crowd out the tabs.
+fn touch_controls<'a>(
+    ui: &mut egui::Ui,
+    row: Rect,
+    folded: bool,
+    fold_tip: &str,
+    labels: Option<(&'a str, &'a str)>,
+) -> (Rect, bool, bool, Option<&'a str>) {
     let t = Tokens::get();
     let width = labels.map(|(a, b)| tab_width(ui, a).max(tab_width(ui, b)).ceil());
     let (tabs, caption, fold) = touch_slots(row, width);
-    let Some(fold) = fold else { return (row, false, false) };
+    let menu_label = labels.filter(|_| caption.is_none()).map(|(label, _)| label);
+    let Some(fold) = fold else { return (row, false, false, menu_label) };
     let mut toggle_labels = false;
     if let (Some(rect), Some((label, _))) = (caption, labels) {
         let response = crate::button_at(ui, "touch_labels", rect, label, crate::Button::Enabled(true));
@@ -1264,12 +1273,29 @@ pub fn touch_controls(ui: &mut egui::Ui, row: Rect, folded: bool, fold_tip: &str
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(!folded));
     solidcraft_ui_registry::publish_target("ribbon:view.ribbon_tabs_only", fold);
     let clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(fold_tip).clicked();
-    (tabs, toggle_labels, clicked)
+    (tabs, toggle_labels, clicked, menu_label)
+}
+
+/// Keep touch controls outside the scroll area, including on translated toolbars.
+pub fn touch_tabs(ui: &mut egui::Ui, data: &Tabs, row: Rect, folded: bool, fold_tip: &str, labels: Option<(&str, &str)>) -> TabsOut {
+    let (strip, toggle, fold, menu_label) = touch_controls(ui, row, folded, fold_tip, labels);
+    let mut out = tabs_inner(ui, data, strip, menu_label);
+    if toggle {
+        out.actions.push(TabAction::ToggleLabels);
+    }
+    if fold {
+        out.actions.push(TabAction::Run { id: "view.ribbon_tabs_only".into() });
+    }
+    out
 }
 
 /// Draws the tab row in `row`: the tabs (scrolled sideways when they don't fit), the + button,
 /// room for the search field and the buttons after it.
 pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
+    tabs_inner(ui, row_data, row, None)
+}
+
+fn tabs_inner(ui: &mut egui::Ui, row_data: &Tabs, row: Rect, menu_label: Option<&str>) -> TabsOut {
     let t = Tokens::get();
     let h = &row_data.handles;
     let widths: Vec<f32> = row_data.tabs.iter().map(|tab| tab_width(ui, tab.label)).collect();
@@ -1307,7 +1333,7 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
     let mut end = if row_data.search_width > 0.0 { search.left() - 6.0 } else { search.left() };
     let available = end - row.left() - inset;
     if TOUCH
-        && tabs_width > available
+        && (tabs_width > available || menu_label.is_some())
         && available >= 2.0 * add_size
         && let Some(tip) = row_data.add
     {
@@ -1322,9 +1348,14 @@ pub fn tabs(ui: &mut egui::Ui, row_data: &Tabs, row: Rect) -> TabsOut {
                 .map(|tab| crate::Item::action(&handle(h.tab, tab.id), tab.label, "").checked(tab.id == row_data.active))
                 .collect();
             entries.push(crate::Item::sep());
+            if let Some(label) = menu_label {
+                entries.push(crate::Item::action("ribbon:labels", label, ""));
+            }
             entries.push(crate::Item::action(h.add, tip, "plus"));
             if let Some(pick) = crate::Menu::button_items_output(&response, &entries).picked {
-                if pick.id == h.add {
+                if pick.id == "ribbon:labels" {
+                    actions.push(TabAction::ToggleLabels);
+                } else if pick.id == h.add {
                     actions.push(TabAction::Add { rect });
                 } else if let Some(index) = row_data.tabs.iter().position(|tab| handle(h.tab, tab.id) == pick.id) {
                     actions.push(TabAction::Select { index, already: row_data.tabs[index].id == row_data.active });

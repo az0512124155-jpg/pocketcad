@@ -175,7 +175,8 @@ impl Layout {
             obstacles.push(logical_rect(confirm));
         }
         let before_axis = resolve_usable_region(usable.domain, &obstacles).ok();
-        let extent = super::viewport::axis_view_size(style);
+        let middle = largest_piece(usable);
+        let extent = super::viewport::axis_view_size(style, middle);
         let axis_view = before_axis
             .as_ref()
             .filter(|_| show_axis)
@@ -192,7 +193,6 @@ impl Layout {
             obstacles.push(logical_rect(axis_view));
         }
         let region = resolve_usable_region(usable.domain, &obstacles).ok();
-        let middle = largest_piece(usable);
         let drawable = region.as_ref().map(largest_piece).unwrap_or(Rect::NOTHING);
         Self {
             viewport,
@@ -263,7 +263,7 @@ impl Layout {
         let confirm = below_bar(confirm);
         // The axis view starts below the pair while it is shown.
         let top = if confirm.is_positive() { confirm.bottom() + CORNER_GAP } else { available.top() };
-        let axis_size = super::viewport::axis_view_size(style);
+        let axis_size = super::viewport::axis_view_size(style, available);
         let axis_left = |size| available.right() - size;
         let top = below_bar(Rect::from_min_size(pos2(axis_left(axis_size), top), vec2(axis_size, axis_size))).top();
         let mut axis_view = if available.width() >= axis_size && available.bottom() - top >= axis_size {

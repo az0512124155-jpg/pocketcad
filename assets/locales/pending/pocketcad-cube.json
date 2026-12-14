@@ -1,0 +1,10 @@
+{
+  "ar": {"pocketcad.cube_back": "خلف", "pocketcad.cube_left": "يسار"},
+  "de": {"pocketcad.cube_back": "Hinten", "pocketcad.cube_left": "Links"},
+  "en": {"pocketcad.cube_back": "Back", "pocketcad.cube_left": "Left"},
+  "he": {"pocketcad.cube_back": "אחור", "pocketcad.cube_left": "שמאל"},
+  "ja": {"pocketcad.cube_back": "背面", "pocketcad.cube_left": "左"},
+  "ko": {"pocketcad.cube_back": "후면", "pocketcad.cube_left": "왼쪽"},
+  "vi": {"pocketcad.cube_back": "Sau", "pocketcad.cube_left": "Trái"},
+  "zh": {"pocketcad.cube_back": "后面", "pocketcad.cube_left": "左面"}
+}

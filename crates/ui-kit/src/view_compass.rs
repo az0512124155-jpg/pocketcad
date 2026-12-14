@@ -261,8 +261,19 @@ pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
     show_with_layout(ui, compass, crate::ribbon::TOUCH)
 }
 
-/// Half the cube's edge on screen, in points.
-const CUBE_HALF: f32 = 43.0;
+const CUBE_MIN: f32 = 120.0;
+const CUBE_MAX: f32 = 132.0;
+
+/// The entire navigator footprint, including Home and the arrows. Shrink with the
+/// shorter side of the view, independent of camera angle, DPI and model zoom.
+pub fn cube_extent(available: egui::Vec2) -> f32 {
+    let short = available.x.min(available.y);
+    if !short.is_finite() {
+        return CUBE_MIN;
+    }
+    let fraction = ((short - 420.0) / 180.0).clamp(0.0, 1.0);
+    egui::lerp(CUBE_MIN..=CUBE_MAX, fraction).round()
+}
 
 /// The faces a cube navigator can show: its axis name and outward normal.
 const CUBE_FACES: [(&str, [f64; 3]); 6] = [
@@ -297,10 +308,10 @@ fn face_corners(n: [f64; 3]) -> [[f64; 3]; 4] {
 
 /// The faces turned toward the viewer, as the camera poses them. A convex cube shows no face
 /// behind another, so they need no ordering.
-fn cube_faces(axes: &ViewAxes, c: Pos2) -> Vec<CubeFace> {
+fn cube_faces(axes: &ViewAxes, c: Pos2, half: f32) -> Vec<CubeFace> {
     let screen = |v: [f64; 3]| {
         let ([x, y], _) = axes.pose(v);
-        c + vec2(x as f32, y as f32) * CUBE_HALF
+        c + vec2(x as f32, y as f32) * half
     };
     CUBE_FACES
         .iter()
@@ -330,101 +341,234 @@ fn inside_quad(q: &[Pos2; 4], p: Pos2) -> bool {
     true
 }
 
-/// The cube navigator (tablet builds): a box that turns with the view. Clicking a face looks
-/// along its normal, the Home chip returns to the home view, and a drag orbits as on the axes.
-pub fn show_cube(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
-    let t = Tokens::get();
-    let c = compass.centre;
-    let home = c + vec2(-66.0, -63.0);
-    let painter = ui.painter_at(compass.clip);
-    let faces = cube_faces(&compass.axes, c);
-    let hover = compass.hover.filter(|_| !compass.orbiting);
-    let mut target = None;
-    let straight = faces.len() == 1;
-    for face in &faces {
-        let hot = hover.is_some_and(|p| inside_quad(&face.corners, p));
-        if hot {
-            target = Some(ViewAction::Snap { axis: face.name, direction: face.normal });
-        }
-        let (label, shade) = match face.name {
-            "+Z" => ("Top", 0.0),
-            "-Z" => ("Bottom", 0.08),
-            "-Y" => ("Front", 0.10),
-            "+Y" => ("Back", 0.10),
-            "+X" => ("Right", 0.19),
-            _ => ("Left", 0.19),
-        };
-        let tint = |k: f32| {
-            egui::Color32::from_rgb(
-                egui::lerp(t.panel.r() as f32..=t.text.r() as f32, k) as u8,
-                egui::lerp(t.panel.g() as f32..=t.text.g() as f32, k) as u8,
-                egui::lerp(t.panel.b() as f32..=t.text.b() as f32, k) as u8,
-            )
-        };
-        let fill = if hot { t.accent_soft } else { tint(shade) };
-        painter.add(egui::Shape::convex_polygon(face.corners.to_vec(), fill, Stroke::new(1.4, tint(0.46))));
-        let depth = compass.axes.pose(face.normal).1;
-        if depth > 0.23 {
-            let title = if depth < 0.45 { face.name } else { label };
-            let size = if straight {
-                19.0
-            } else if title.len() > 4 {
-                13.0
-            } else {
-                15.0
-            };
-            painter.text(face.centre, egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(size), t.text);
-            if depth > 0.52 {
-                let y = if straight { 17.0 } else { 11.0 };
-                painter.line_segment([face.centre + vec2(-8.0, y), face.centre + vec2(8.0, y)], Stroke::new(2.5, axis_color(&t, face.normal)));
+/// Artwork and pointer decisions share the same projected faces and neighbours.
+struct Cube {
+    bounds: Rect,
+    home: Pos2,
+    faces: Vec<CubeFace>,
+    arrows: Vec<(Pos2, egui::Vec2, ViewAction)>,
+}
+
+impl Cube {
+    fn new(axes: &ViewAxes, centre: Pos2, extent: f32) -> Self {
+        let extent = extent.clamp(CUBE_MIN, CUBE_MAX);
+        let bounds = Rect::from_center_size(centre, vec2(extent, extent));
+        let half = 22.0 + (extent - CUBE_MIN) / 3.0;
+        let c = centre + vec2(1.0, 1.0);
+        let home = bounds.min + vec2(14.5, 14.5);
+        let faces = cube_faces(axes, c, half);
+        let mut arrows = Vec::new();
+        // In a square-on view, project the four edge-on faces so a rolled
+        // camera still gets the correct direction for every arrow.
+        if faces.len() == 1 {
+            for (axis, direction) in CUBE_FACES {
+                let ([x, y], depth) = axes.pose(direction);
+                if depth.abs() <= 0.0001 {
+                    let v = vec2(x as f32, y as f32);
+                    arrows.push((c + v * (half + 18.0), v, ViewAction::Snap { axis, direction }));
+                }
             }
+        }
+        Self { bounds, home, faces, arrows }
+    }
+
+    fn target(&self, p: Pos2) -> Option<ViewAction> {
+        if !self.bounds.contains(p) {
+            return None;
+        }
+        // A drawn face always wins over a neighbouring button's touch halo.
+        if let Some(face) = self.faces.iter().find(|f| inside_quad(&f.corners, p)) {
+            return Some(ViewAction::Snap { axis: face.name, direction: face.normal });
+        }
+        self.arrows
+            .iter()
+            .map(|(at, _, action)| (*at, *action))
+            .chain([(self.home, ViewAction::Home)])
+            .map(|(at, action)| (p.distance(at), action))
+            .filter(|(distance, _)| *distance <= TOUCH_CHIP_HIT * 0.5)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, action)| action)
+    }
+}
+
+fn contains_label(face: &CubeFace, rect: Rect) -> bool {
+    [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].into_iter().all(|p| inside_quad(&face.corners, p))
+}
+
+/// Keep letters clear of the seams. Oblique, narrow or long translated labels
+/// can use the signed axis; an edge-on sliver is left unlabelled.
+fn cube_label(painter: &egui::Painter, face: &CubeFace, label: &str, straight: bool, t: &Tokens) {
+    let size = if straight {
+        14.0
+    } else if Rect::from_points(&face.corners).width() < 32.0 {
+        10.5
+    } else {
+        11.5
+    };
+    for (text, points) in [(label, size), (face.name, 10.5)] {
+        let galley = painter.layout_no_wrap(text.to_owned(), crate::type_face::semibold(points), t.text);
+        let rect = Rect::from_center_size(face.centre, galley.size());
+        if !contains_label(face, rect.expand(0.75)) {
+            continue;
+        }
+        painter.galley(rect.min, galley, t.text);
+        let mark = Rect::from_center_size(rect.center_bottom() + vec2(0.0, 2.0), vec2(if straight { 14.0 } else { 10.0 }, 2.0));
+        if contains_label(face, mark.expand(1.0)) {
+            painter.rect_filled(mark, 1.0, axis_color(t, face.normal));
+        }
+        break;
+    }
+}
+
+/// A compact tablet navigator. Its square is also used for fitting, selection
+/// exclusion, orbit gestures and placing adjacent panels.
+pub fn show_cube(ui: &mut egui::Ui, compass: &Compass, extent: f32) -> Option<ViewAction> {
+    let t = Tokens::get();
+    let cube = Cube::new(&compass.axes, compass.centre, extent);
+    let painter = ui.painter_at(compass.clip.intersect(cube.bounds));
+    let target = compass.hover.filter(|_| !compass.orbiting).and_then(|p| cube.target(p));
+    let base = t.panel.to_opaque();
+    let tint = |k| base.lerp_to_gamma(t.text.to_opaque(), k);
+    let straight = cube.faces.len() == 1;
+    for face in &cube.faces {
+        let hot = target == Some(ViewAction::Snap { axis: face.name, direction: face.normal });
+        let (id, shade) = match face.name {
+            "+Z" => ("ui.top", 0.0),
+            "-Z" => ("ui.bottom", 0.08),
+            "-Y" => ("ui.front", 0.07),
+            "+Y" => ("pocketcad.cube_back", 0.10),
+            "+X" => ("ui.right", 0.15),
+            _ => ("pocketcad.cube_left", 0.15),
+        };
+        let fill = if hot { base.lerp_to_gamma(t.accent, 0.24) } else { tint(shade) };
+        painter.add(egui::Shape::convex_polygon(face.corners.to_vec(), fill, Stroke::new(1.0, tint(0.43))));
+        if compass.axes.pose(face.normal).1 > 0.19 {
+            cube_label(&painter, face, solidcraft_ui_text::tr_by_id(id), straight, &t);
         }
         solidcraft_ui_registry::publish_handle(&format!("axis_view:{}", face.name), face.centre);
     }
-    // In a square-on view the four adjacent faces are edge-on. Project their
-    // normals so each arrow still points to the correct view after a roll.
-    if straight {
-        for (axis, direction) in CUBE_FACES {
-            let ([x, y], depth) = compass.axes.pose(direction);
-            if depth.abs() > 0.0001 {
-                continue;
-            }
-            let v = vec2(x as f32, y as f32);
-            let side = vec2(-v.y, v.x);
-            let at = c + v * 66.0;
-            let hot = hover.is_some_and(|p| p.distance(at) <= 22.0);
-            if hot {
-                target = Some(ViewAction::Snap { axis, direction });
-            }
-            painter.circle(at, 16.0, if hot { t.accent_soft } else { t.panel }, Stroke::new(1.0, t.border));
-            let tip = at + v * 3.0;
-            for sign in [-1.0, 1.0] {
-                painter.line_segment([tip, at - v * 3.0 + side * (sign * 6.0)], Stroke::new(2.4, t.text));
-            }
+    for &(at, v, action) in &cube.arrows {
+        let hot = target == Some(action);
+        painter.circle(at, 10.5, if hot { t.accent_soft } else { base }, Stroke::new(1.0, t.border));
+        let side = vec2(-v.y, v.x);
+        let tip = at + v * 2.2;
+        for sign in [-1.0, 1.0] {
+            painter.line_segment([tip, at - v * 2.2 + side * (sign * 4.3)], Stroke::new(1.8, t.text));
+        }
+        if let ViewAction::Snap { axis, .. } = action {
+            solidcraft_ui_registry::publish_handle(&format!("axis_view:arrow:{axis}"), at);
         }
     }
-    let home_hot = hover.is_some_and(|p| p.distance(home) <= 22.0);
-    painter.circle(home, 18.0, if home_hot { t.accent_soft } else { t.panel }, Stroke::new(1.2, t.border));
-    crate::icons::paint_icon(&painter, Rect::from_center_size(home, vec2(22.0, 22.0)), "home", f32::from(t.icon.a()) / 255.0);
-    if home_hot {
-        target = Some(ViewAction::Home);
-    }
+    let home_hot = target == Some(ViewAction::Home);
+    painter.circle(cube.home, 12.5, if home_hot { t.accent_soft } else { base }, Stroke::new(1.0, t.border));
+    crate::icons::paint_icon(&painter, Rect::from_center_size(cube.home, vec2(16.0, 16.0)), "home", f32::from(t.icon.a()) / 255.0);
+    solidcraft_ui_registry::publish_handle("axis_view:home", cube.home);
     if target.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if ui.input(|i| i.pointer.primary_clicked()) { target } else { None }
+    touch_click(ui, compass, |p| cube.target(p))
 }
 
 #[cfg(test)]
 mod cube_tests {
     use super::*;
 
+    const FRONT: ViewAxes = ViewAxes { right: [1.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], back: [0.0, -1.0, 0.0] };
+
+    #[test]
+    fn the_navigator_reclaims_canvas_on_small_and_large_views() {
+        for (size, expected) in [(vec2(360.0, 740.0), 120.0), (vec2(810.0, 510.0), 126.0), (vec2(1280.0, 800.0), 132.0)] {
+            assert_eq!(cube_extent(size), expected);
+            assert_eq!(cube_extent(vec2(size.y, size.x)), expected);
+            let cube = Cube::new(&FRONT, Pos2::ZERO, expected);
+            assert_eq!(cube.target(cube.home), Some(ViewAction::Home));
+            assert!(cube.target(Pos2::new(-72.0, 0.0)).is_none());
+            let edge = cube.faces[0].corners[0].distance(cube.faces[0].corners[1]);
+            assert!((44.0..=52.0).contains(&edge));
+        }
+    }
+
+    #[test]
+    fn arrows_follow_roll_without_covering_home_or_the_face() {
+        for extent in [CUBE_MIN, CUBE_MAX] {
+            for degree in 0..360 {
+                let (s, c) = f64::from(degree).to_radians().sin_cos();
+                let axes = ViewAxes { right: [c, 0.0, s], up: [-s, 0.0, c], ..FRONT };
+                let cube = Cube::new(&axes, Pos2::ZERO, extent);
+                assert_eq!(cube.arrows.len(), 4);
+                assert_eq!(cube.target(cube.home), Some(ViewAction::Home));
+                for &(at, _, action) in &cube.arrows {
+                    assert!(cube.bounds.shrink(10.5).contains(at));
+                    assert!(at.distance(cube.home) >= 25.0);
+                    assert_eq!(cube.target(at), Some(action));
+                }
+                assert_eq!(cube.target(cube.faces[0].centre), Some(ViewAction::Snap { axis: "-Y", direction: FRONT.back }));
+            }
+        }
+    }
+
+    #[test]
+    fn isometric_faces_and_the_home_button_have_separate_touch_targets() {
+        let axes = ViewAxes { right: [0.707, 0.707, 0.0], up: [-0.408, 0.408, 0.816], back: [0.577, -0.577, 0.577] };
+        for extent in [CUBE_MIN, CUBE_MAX] {
+            let cube = Cube::new(&axes, Pos2::new(240.0, 80.0), extent);
+            assert_eq!(cube.faces.len(), 3);
+            assert!(cube.arrows.is_empty());
+            assert_eq!(cube.target(cube.home), Some(ViewAction::Home));
+            for face in &cube.faces {
+                assert!(face.corners.iter().all(|p| cube.bounds.contains(*p)));
+                assert_eq!(cube.target(face.centre), Some(ViewAction::Snap { axis: face.name, direction: face.normal }));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cube_tap_survives_pointer_gone_but_drag_and_outside_presses_do_not_snap() {
+        let ctx = crate::test_support::context();
+        let centre = Pos2::new(180.0, 100.0);
+        let frame = |events, hover, orbiting| {
+            let mut picked = None;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            crate::test_support::raw_frame(&ctx, raw, |ui| {
+                let compass = Compass {
+                    clip: ui.max_rect(),
+                    centre,
+                    axes: FRONT,
+                    hover,
+                    orbiting,
+                    snap_hint: false,
+                    home_label: "Home".into(),
+                    turn_around_label: None,
+                };
+                picked = show_cube(ui, &compass, CUBE_MIN);
+            });
+            picked
+        };
+        let cube = Cube::new(&FRONT, centre, CUBE_MIN);
+        for at in [centre, cube.home, cube.arrows[0].0] {
+            frame(vec![egui::Event::PointerMoved(at)], Some(at), false);
+            assert_eq!(frame(crate::test_support::pointer(at, true), Some(at), false), None);
+            let mut release = crate::test_support::pointer(at, false);
+            release.push(egui::Event::PointerGone);
+            assert_eq!(frame(release.clone(), None, false), cube.target(at));
+            frame(crate::test_support::pointer(at, true), Some(at), false);
+            frame(vec![egui::Event::PointerMoved(at + vec2(20.0, 0.0))], None, true);
+            assert_eq!(frame(release.clone(), None, false), None);
+            frame(crate::test_support::pointer(Pos2::ZERO, true), Some(Pos2::ZERO), false);
+            assert_eq!(frame(release, None, false), None);
+        }
+    }
+
     /// Looking at the front (from -Y): one face is turned toward the viewer, and its centre is
     /// inside it.
     #[test]
     fn front_view_shows_one_face_and_its_centre_hits_it() {
-        let axes = ViewAxes { right: [1.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], back: [0.0, -1.0, 0.0] };
-        let faces = cube_faces(&axes, Pos2::new(100.0, 100.0));
+        let faces = cube_faces(&FRONT, Pos2::new(100.0, 100.0), 26.0);
         assert_eq!(faces.len(), 1);
         assert_eq!(faces[0].name, "-Y");
         assert!(inside_quad(&faces[0].corners, faces[0].centre));

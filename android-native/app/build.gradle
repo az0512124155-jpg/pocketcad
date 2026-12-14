@@ -11,12 +11,12 @@ android {
 
     defaultConfig {
         // Isolate the tablet preview from previous builds and their saved projects.
-        applicationId 'app.pocketcad.native.v6'
+        applicationId 'app.pocketcad.native.v61'
         // Android 10 introduced support for ELF thread-local storage. Match cargo-ndk --platform.
         minSdk 29
         targetSdk 35
-        versionCode 6
-        versionName '0.1.0-v6'
+        versionCode 7
+        versionName '0.1.0-v6.1'
     }
 
     packaging {

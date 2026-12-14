@@ -435,7 +435,8 @@ pub mod application {
         slots.push(Item::new("file", Zone::Start, &[clean(m.file).max(ICON_WIDTH)], 255).never_overflow());
         for (i, wide) in m.actions.iter().take(action_count).enumerate() {
             let priority = match (tablet, *wide) {
-                (true, true) => 75,
+                // On touch screens keep Undo before Redo as the window narrows.
+                (true, true) => 110_u8.saturating_sub(i.min(24) as u8),
                 (true, false) => 120,
                 (false, true) => 80,
                 (false, false) => 90,
@@ -452,9 +453,11 @@ pub mod application {
             slots.push(Item::new("assistant", Zone::End, &[ICON_WIDTH], 60));
         }
         if let Some((full, _)) = m.search {
-            slots.push(Item::new("search", Zone::End, &[clean(full).max(ICON_WIDTH), ICON_WIDTH], if tablet { 110 } else { 30 }));
+            // A magnifier leaves enough room for direct editing actions on phones.
+            let preferred = if tablet && width - left - right < 680.0 { ICON_WIDTH } else { clean(full).max(ICON_WIDTH) };
+            slots.push(Item::new("search", Zone::End, &[preferred, ICON_WIDTH], if tablet { 118 } else { 30 }));
         }
-        slots.push(Item::new("settings", Zone::End, &[ICON_WIDTH], if tablet { 115 } else { 90 }));
+        slots.push(Item::new("settings", Zone::End, &[ICON_WIDTH], 90));
         slots.push(Item::new("help", Zone::End, &[ICON_WIDTH], if tablet { 65 } else { 90 }));
         let report_full = CONTENT_PADDING * 2.0 + PILL_ICON + GAP + clean(m.report);
         let report = if m.report_icon_only { vec![PILL_HEIGHT] } else { vec![report_full, PILL_HEIGHT] };
