@@ -15,7 +15,7 @@ use solidcraft_engine::sketch::fallback;
 
 use crate::ui_kit::type_face::{CHINESE_FALLBACK, CJK_FALLBACK, HANGUL_FALLBACK, UI_FONT, fallback_order, needs_cjk_font, sans_families};
 use solidcraft_look::fonts::{self as look, with_symbol_fallback};
-// The Thai, Hebrew and Arabic faces come only from the desktop's system font search (and the tests).
+// These fallback faces come from native system fonts and the tests.
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui_kit::type_face::SYMBOL_FALLBACK;
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -734,6 +734,12 @@ fn arabic_font() -> Option<Vec<u8>> {
         let base = std::path::PathBuf::from(dir);
         [base.join("NotoSansArabic-Regular.ttf"), base.join("NotoSansArabic[wdth,wght].ttf")]
     });
+    #[cfg(target_os = "android")]
+    let pack = pack.chain(
+        ["/system/fonts/NotoNaskhArabicUI-Regular.ttf", "/system/fonts/NotoSansArabic-Regular.ttf", "/system/fonts/NotoNaskhArabic-Regular.ttf"]
+            .into_iter()
+            .map(std::path::PathBuf::from),
+    );
     pack.chain(fallback::candidate_files(fallback::ARABIC).map(std::path::PathBuf::from))
         .find_map(|path| try_read_font(&path).filter(|bytes| draws_arabic(bytes)))
         .or_else(|| find_arabic_font_in(&solidcraft_engine::sketch::font_override_dirs()))
@@ -759,6 +765,14 @@ fn hebrew_font() -> Option<Vec<u8>> {
         let base = std::path::PathBuf::from(dir);
         [base.join("NotoSansHebrew-Regular.ttf"), base.join("NotoSansHebrew[wdth,wght].ttf")]
     });
+    // NativeActivity has no desktop font folders. Prefer the regular system
+    // face and keep the same glyph check as for a user-installed font.
+    #[cfg(target_os = "android")]
+    let pack = pack.chain(
+        ["/system/fonts/NotoSansHebrew-Regular.ttf", "/system/fonts/NotoSansHebrew[wdth,wght].ttf", "/system/fonts/NotoSerifHebrew-Regular.ttf"]
+            .into_iter()
+            .map(std::path::PathBuf::from),
+    );
     pack.chain(fallback::candidate_files(fallback::HEBREW).map(std::path::PathBuf::from))
         .find_map(|path| try_read_font(&path).filter(|bytes| draws_hebrew(bytes)))
         .or_else(|| find_hebrew_font_in(&solidcraft_engine::sketch::font_override_dirs()))

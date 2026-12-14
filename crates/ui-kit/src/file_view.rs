@@ -417,7 +417,7 @@ impl FileView {
         let right = if more { Self::recent_actions_rect(rect, true).left() - t.space_4 } else { inner.right() };
         let title = Rect::from_min_size(top, vec2((right - top.x).max(0.0), line));
         // Keep the revision and extension visible when filenames share a prefix.
-        paint_text_aligned(ui, title, row.title, crate::type_face::semibold(t.font_button), t.form_ink, false, true);
+        paint_text_aligned(ui, title, &file_title(row.title), crate::type_face::semibold(t.font_button), t.form_ink, false, true);
         let detail = if row.when.is_empty() { row.workspace.to_owned() } else { format!("{} · {}", row.when, row.workspace) };
         paint_text(ui, title.translate(vec2(0.0, line)), &detail, FontId::proportional(t.font_label), t.file_dim, false);
         match row.security {
@@ -460,7 +460,7 @@ impl FileView {
         if crate::ribbon::TOUCH && content.width() < t.form_card_width * 2.0 {
             let line = content.height() / 3.0;
             let title = Rect::from_min_size(content.min, vec2(content.width(), line));
-            paint_text_aligned(ui, title, row.title, crate::type_face::semibold(t.font_button), t.form_ink, false, true);
+            paint_text_aligned(ui, title, &file_title(row.title), crate::type_face::semibold(t.font_button), t.form_ink, false, true);
             let font = FontId::proportional(t.font_label);
             paint_text_aligned(ui, title.translate(vec2(0.0, line)), row.path, font.clone(), t.file_dim, false, true);
             let detail = if row.when.is_empty() { row.workspace.to_owned() } else { format!("{} · {}", row.when, row.workspace) };
@@ -495,7 +495,7 @@ impl FileView {
             paint_text_aligned(
                 ui,
                 Rect::from_min_max(content.min, pos2(left + title_width, content.bottom())),
-                row.title,
+                &file_title(row.title),
                 crate::type_face::medium(t.font_button),
                 t.form_ink,
                 false,
@@ -723,6 +723,36 @@ fn recovery_panel(
         },
     )
     .inner
+}
+
+/// Apply bidi ordering only while painting. Keep a Latin file extension together,
+/// and leave the stored path, accessible name and search string in reading order.
+fn file_title(title: &str) -> std::borrow::Cow<'_, str> {
+    use solidcraft_ui_text::bidi;
+    if !crate::ribbon::TOUCH || !bidi::has_rtl(title) {
+        return std::borrow::Cow::Borrowed(title);
+    }
+    if let Some((stem, ext)) = title.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return format!("{}.{ext}", bidi::visual(stem)).into();
+    }
+    bidi::visual(title)
+}
+
+#[test]
+fn recent_titles_preserve_file_extensions_and_logical_search_text() {
+    assert_eq!(file_title("Plate 42.sc"), "Plate 42.sc");
+    for title in ["לוח בדיקה 12.step", "لوحة اختبار 12.step"] {
+        let shown = file_title(title);
+        assert!(shown.ends_with(".step"));
+        if crate::ribbon::TOUCH {
+            assert_eq!(shown, format!("{}.step", solidcraft_ui_text::bidi::visual(title.trim_end_matches(".step"))));
+        } else {
+            assert_eq!(shown, title);
+        }
+    }
 }
 
 fn grid_geometry(available: f32, min_width: f32, count: usize, balance: bool) -> (usize, f32) {
