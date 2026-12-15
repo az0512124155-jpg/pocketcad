@@ -109,13 +109,63 @@ jobs:
         run: |
           javac -encoding UTF-8 -d "$RUNNER_TEMP/files-test" android-native/app/src/main/java/app/pocketcad/nativeapp/DesignFiles.java android-native/tests/DesignFilesTest.java
           java -cp "$RUNNER_TEMP/files-test" app.pocketcad.nativeapp.DesignFilesTest
-      - name: Build the APK
+      - name: Build the universal and device APKs with the same signing key
         working-directory: android-native
         run: |
           find app/src/main/jniLibs -name '*.so' -exec ls -la {} \;
-          gradle :app:assembleDebug --no-daemon
+          gradle :app:assembleDebug -PpocketcadSplitApks --no-daemon
+          python3 tests/check_apks.py app/build/outputs/apk/debug
+          cd app/build/outputs/apk/debug
+          cp app-universal-debug.apk app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: PocketCAD-native-${{ inputs.tester_tools && 'tester' || 'standard' }}-apk
           path: android-native/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketCAD-native-${{ inputs.tester_tools && 'tester' || 'standard' }}-arm64-apk
+          path: android-native/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  tablet-smoke:
+    name: Android 15 tablet and phone
+    needs: native-apk
+    if: github.ref == 'refs/heads/tablet-v6' && !inputs.tester_tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PocketCAD-native-standard-apk
+          path: apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Start a clean tablet and exercise the signed APK
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image"
+          echo no | avdmanager create avd -n tablet -k "$image"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          emulator -avd tablet -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader \
+            -skin 2560x1600 -dpi-device 320 -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true' EXIT
+          if ! python3 -u android-native/tests/tablet_smoke.py apk/app-debug.apk; then
+            tail -60 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PocketCAD-tablet-screen-checks
+          path: tablet-checks/
+          if-no-files-found: warn
           retention-days: 14

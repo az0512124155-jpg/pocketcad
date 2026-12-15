@@ -24,6 +24,19 @@ android {
             useLegacyPackaging true
         }
     }
+
+    // CI builds both libraries together. Keep the default single-ABI developer
+    // build working when only one library was copied into jniLibs.
+    if (project.hasProperty('pocketcadSplitApks')) {
+        splits {
+            abi {
+                enable true
+                reset()
+                include 'arm64-v8a', 'x86_64'
+                universalApk true
+            }
+        }
+    }
 }
 
 // A package with no native library can install but NativeActivity cannot start it.
