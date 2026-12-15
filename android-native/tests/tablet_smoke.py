@@ -6,14 +6,19 @@ default tablet layout (1280 x 800 points, 2 px/pt), relative to android:id/conte
 Observe view changes in the canvas, not in the status bar or under the pointer.
 """
 
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import struct
 import subprocess
 import sys
 import time
 from xml.etree import ElementTree
+from zipfile import ZipFile, is_zipfile
 
 
 APP = "app.pocketcad.native.v61"
@@ -22,6 +27,14 @@ TARGETS = {
     "home:sample:0": (576, 705, 1192, 1041),
     "bar:home": (223, 4, 311, 92),
     "bar:action:0": (425, 4, 513, 92),
+    "bar:search": (2078, 4, 2360, 92),
+    "palette:editor": (840, 112, 1688, 208),
+    "palette:clear": (1708, 116, 1796, 204),
+    # Negative ordinates are measured up from the bottom of the content.
+    "nav:slot:display": (1485, -204, 1589, -116),
+    "view:compass_toggle": (1499, 102, 2118, 190),
+    "view:standard_views": (1499, 190, 2118, 278),
+    "view:standard:front": (2150, 190, 2530, 278),
     "axis_view:-Y": (2390, 559, 2392, 561),
     "axis_view:arrow:+Z": (2425, 454, 2427, 456),
     "axis_view:home": (2324, 438, 2326, 440),
@@ -29,6 +42,7 @@ TARGETS = {
     "ribbon:view.ribbon_tabs_only": (2450, 118, 2538, 206),
     "home:layout": (2341, 492, 2480, 580),
     "home:saved_files": (20, 616, 476, 704),
+    "home:save_as": (20, 938, 476, 1026),
 }
 
 
@@ -62,12 +76,18 @@ def tap(name):
     if name in TARGETS:
         surface = next(n for n in nodes if n.get("resource-id") == "android:id/content")
         x, y, r, b = bounds(surface)
-        if r - x != 2560 or b - y < 1350:
+        min_height = 620 if name.startswith("palette:") else 1350
+        if r - x != 2560 or b - y < min_height:
             raise RuntimeError(f"Unexpected tablet bounds {bounds(surface)}")
         left, top, right, bottom = TARGETS[name]
-        point = x + (left + right) // 2, y + (top + bottom) // 2
+        point = x + (left + right) // 2, (y if top >= 0 else b) + (top + bottom) // 2
     else:
-        matches = [n for n in nodes if n.get("resource-id") == name and n.get("enabled") == "true"]
+        def matches_label(node):
+            if name.endswith(".sc"):
+                return node.get("text", "").splitlines()[:1] == [name]
+            return node.get("resource-id") == name
+
+        matches = [n for n in nodes if matches_label(n) and n.get("enabled") == "true"]
         if len(matches) != 1:
             raise RuntimeError(f"Expected one active Android control for {name}")
         x, y, r, b = bounds(matches[0])
@@ -87,20 +107,139 @@ def screen(name, pid, dimensions=(2560, 1600)):
     print("Captured", name, dimensions)
 
 
-def canvas():
+def canvas(region=(450, 520, 2050, 1250)):
     capture = adb("exec-out", "screencap")
     w, h, fmt = struct.unpack_from("<III", capture)
     start = len(capture) - w * h * 4
     if (w, h) != (2560, 1600) or start not in (12, 16) or fmt not in (1, 2, 5):
         raise RuntimeError(f"Unexpected raw screenshot {w} x {h}, format {fmt}, offset {start}")
-    return bytes(capture[start + (y*w+x)*4+1] for y in range(520, 1250, 6) for x in range(450, 2050, 6))
+    left, top, right, bottom = region
+    return bytes(capture[start + (y*w+x)*4+1] for y in range(top, bottom, 6) for x in range(left, right, 6))
 
 
-def require_change(first, second, action):
+def require_change(first, second, action, changed=True):
     fraction = sum(abs(a-b) > 24 for a, b in zip(first, second)) / len(first)
     print(action, f"{fraction:.1%} of interior samples changed")
-    if fraction < 0.01:
-        raise RuntimeError(f"No substantial model change after {action}")
+    if changed != (fraction >= 0.01):
+        raise RuntimeError(f"Unexpected visual delta after {action}")
+
+
+def standard_views(pid, reset, front):
+    corner = (2290, 440, 2550, 724)
+    shown = canvas(corner)
+    tap("nav:slot:display")
+    screen("05a-display", pid)
+    tap("view:compass_toggle")
+    screen("05b-hidden", pid)
+    require_change(shown, canvas(corner), "Hide cube")
+    require_change(reset, canvas(), "Hide cube keeps model", False)
+    tap("nav:slot:display")
+    tap("view:standard_views")
+    screen("05c-directions", pid)
+    tap("view:standard:front")
+    screen("05d-front-without-cube", pid)
+    require_change(reset, canvas(), "Front through menu")
+    require_change(front, canvas(), "Front by face and by name agree", False)
+    tap("nav:slot:display")
+    tap("view:compass_toggle")
+    tap("axis_view:home")
+    screen("05e-restored", pid)
+    require_change(shown, canvas(corner), "Restored cube", False)
+
+
+def command_search(pid):
+    before = canvas()
+    tap("bar:search")
+    screen("05f-search", pid)
+    tap("palette:editor")
+    shell("input", "text", "extr")
+    time.sleep(2)
+    screen("05g-query", pid)
+    tap("palette:clear")
+    screen("05h-clear", pid)
+    # Depending on the virtual keyboard setting, Back first hides the IME.
+    if "mInputShown=true" in shell("dumpsys", "input_method"):
+        shell("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
+    shell("input", "keyevent", "KEYCODE_BACK")
+    time.sleep(2)
+    screen("05i-back", pid)
+    require_change(before, canvas(), "Back restores canvas", False)
+
+
+def resize(pid, prefix):
+    for name, width, height in [("phone", 780, 1688), ("portrait", 1600, 2560), ("tablet", 2560, 1600)]:
+        shell("wm", "size", f"{width}x{height}")
+        time.sleep(4)
+        screen(f"{prefix}-{name}", pid, (width, height))
+
+
+def compare_design(source, result):
+    if is_zipfile(io.BytesIO(result)):
+        with ZipFile(io.BytesIO(result)) as archive:
+            result = archive.read("document.json")
+    old, new = json.loads(source), json.loads(result)
+    if old["units"] != new["units"]:
+        raise RuntimeError("Save As changed units")
+
+    def features(doc):
+        return [(f["id"], f["type"]) for f in doc["features"]]
+
+    def parameters(doc):
+        return [(p["name"], p["expr"]) for p in doc["params"]]
+
+    if features(old) != features(new) or parameters(old) != parameters(new):
+        raise RuntimeError("Save As changed feature identities or parameters")
+    print("Checked", new["units"], len(features(new)), "features and", len(parameters(new)), "parameters")
+
+
+def check_save_as(pid):
+    # Use only the checked-in fixture in the clean preview created by run().
+    dest = "/sdcard/Android/data/" + APP + "/files/PocketCAD/"
+    title = "מארז מחשב 12.sc"
+    clone = "PocketQA61.sc"
+    data = json.loads(Path("tests/action_matrix/designs/pi-case.sc").read_bytes())
+    data["name"] = title[:-3]
+    source = json.dumps(data, ensure_ascii=False, indent=2).encode()
+    sample = OUTPUT / "fixture.sc"
+    sample.write_bytes(source)
+    shell("mkdir -p " + shlex.quote(dest))
+    for name in (title, clone):
+        if shell("test -e " + shlex.quote(dest + name) + " && echo exists"):
+            raise RuntimeError("A test file already exists")
+    adb("push", str(sample), dest + title)
+    sample.unlink()
+    tap("home:saved_files")
+    screen("15-files", pid)
+    tap(title)
+    tap("android:id/button1")
+    time.sleep(6)
+    screen("16-hebrew-title", pid)
+    tap("bar:home")
+    screen("17-hebrew-recent", pid)
+    tap("home:save_as")
+    screen("18-name", pid)
+
+    def field():
+        fields = [n for n in tree() if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"]
+        if len(fields) != 1:
+            raise RuntimeError("Expected exactly one focused filename")
+        return fields[0].get("text")
+
+    field()
+    shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+    shell("input", "text", clone[:-3])
+    if field() != clone[:-3]:
+        raise RuntimeError("Cannot name the QA copy")
+    tap("android:id/button1")
+    for _ in range(25):
+        if shell("test -s " + shlex.quote(dest + clone) + " && echo ready"):
+            break
+        time.sleep(1)
+    screen("19-copy", pid)
+    if not shell("sha256sum " + shlex.quote(dest + title)).startswith(hashlib.sha256(source).hexdigest()):
+        raise RuntimeError("Save As changed the source")
+    compare_design(source, adb("exec-out", "cat " + shlex.quote(dest + clone)))
 
 
 def run(apk):
@@ -135,12 +274,18 @@ def run(apk):
     tap("axis_view:home")
     screen("05-home-view", pid)
     reset = canvas()
+    require_change(original, front, "Front face")
+    require_change(front, top, "Top arrow")
+    require_change(top, reset, "Home view")
+
+
     tap("ribbon:labels")
     screen("06-labels", pid)
     tap("ribbon:view.ribbon_tabs_only")
     screen("07-folded", pid)
     tap("ribbon:view.ribbon_tabs_only")
     tap("ribbon:labels")
+    resize(pid, "07-editor")
     tap("bar:action:0")
     screen("08-save", pid)
     if not any(n.get("class") == "android.widget.EditText" for n in tree()):
@@ -153,16 +298,11 @@ def run(apk):
     screen("10-list", pid)
     tap("home:saved_files")
     screen("11-files", pid)
-    if not any(".sc\n" in n.get("text", "").lower() for n in tree()):
+    if not any(n.get("text", "").lower().partition("\n")[0].endswith(".sc") for n in tree()):
         raise RuntimeError("The saved design did not appear")
     tap("android:id/button2")
-    for name, width, height in [("12-phone", 780, 1688), ("13-portrait", 1600, 2560), ("14-tablet", 2560, 1600)]:
-        shell("wm", "size", f"{width}x{height}")
-        time.sleep(4)
-        screen(name, pid, (width, height))
-    require_change(original, front, "Front face")
-    require_change(front, top, "Top arrow")
-    require_change(top, reset, "Home view")
+    resize(pid, "12-home")
+    check_save_as(pid)
     if adb("logcat", "-b", "crash", "--pid", pid, "-d").strip():
         raise RuntimeError("A crash was logged during the scenario")
 

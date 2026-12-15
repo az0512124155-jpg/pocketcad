@@ -30,6 +30,7 @@ env:
 jobs:
   native-lib:
     name: Native library (${{ matrix.abi }})
+    if: github.ref != 'refs/heads/tablet-v6' || !startsWith(github.event.head_commit.message, 'Recheck tablet APK ')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -133,14 +134,39 @@ jobs:
   tablet-smoke:
     name: Android 15 tablet and phone
     needs: native-apk
-    if: github.ref == 'refs/heads/tablet-v6' && !inputs.tester_tools
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/tablet-v6' && !inputs.tester_tools &&
+      (needs.native-apk.result == 'success' || startsWith(github.event.head_commit.message, 'Recheck tablet APK '))
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      # A screen-test-only revision can reuse a signed build with the same app
+      # sources. Never accept another branch, a fork or a changed app.
+      - name: Identify the signed build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="$GITHUB_RUN_ID"
+          title=$(git log -1 --format=%s)
+          if [[ "$title" =~ ^Recheck\ tablet\ APK\ ([0-9]+)$ ]]; then
+            run="${BASH_REMATCH[1]}"
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '. | select(.head_branch == "tablet-v6" and .event == "push" and .head_repository.id == .repository.id) | .head_sha')
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            git fetch --depth=1 origin "$sha"
+            git diff --exit-code "$sha" HEAD -- . ':(exclude).github/workflows/pocketcad-native.yml' ':(exclude)android-native/tests/tablet_smoke.py'
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: PocketCAD-native-standard-apk
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.build.outputs.run }}
           path: apk
       - uses: actions/setup-java@v4
         with:
@@ -152,9 +178,18 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           image="system-images;android-35;google_apis;x86_64"
           sdkmanager --install "emulator" "platform-tools" "$image"
-          echo no | avdmanager create avd -n tablet -k "$image"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n tablet -k "$image" -p "$ANDROID_AVD_HOME/tablet.avd"
+          test -s "$ANDROID_AVD_HOME/tablet.avd/config.ini"
+          if [[ ! -s "$ANDROID_AVD_HOME/tablet.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/tablet.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/tablet.ini"
+          fi
+          emulator -list-avds | grep -Fx tablet
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
+          adb start-server
           emulator -avd tablet -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader \
             -skin 2560x1600 -dpi-device 320 -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true' EXIT
