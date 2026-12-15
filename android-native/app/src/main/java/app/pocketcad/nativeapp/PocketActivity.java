@@ -2,9 +2,13 @@ package app.pocketcad.nativeapp;
 
 import android.app.AlertDialog;
 import android.app.NativeActivity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.format.Formatter;
 import android.widget.Toast;
@@ -21,6 +25,7 @@ public class PocketActivity extends NativeActivity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final DesignFiles.Answer RESULT = new DesignFiles.Answer();
     private File pendingCopy;
+    private boolean pendingPicker;
 
     private static void complete(String path) { RESULT.set(path); }
 
@@ -28,6 +33,81 @@ public class PocketActivity extends NativeActivity {
 
     private void notice(int message) {
         runOnUiThread(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show());
+    }
+
+    /** Called by the foreground native save job only after the atomic local write.
+     * A device copy is opt-in and always starts from the finished working file. */
+    public void designSaved(String path) {
+        IO.execute(() -> {
+            File source = new File(path);
+            try {
+                File shared = getExternalFilesDir(null);
+                if (!DesignFiles.isDesign(source, shared == null ? null : new File(shared, "PocketCAD"),
+                        new File(getFilesDir(), "PocketCAD"), imports())) {
+                    notice(R.string.local_unverified);
+                    return;
+                }
+                String summary = getString(R.string.saved_local, source.getName(), Formatter.formatShortFileSize(this, source.length()));
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || pendingCopy != null) return;
+                    String[] options = {getString(R.string.copy_downloads), getString(R.string.copy_folder)};
+                    new AlertDialog.Builder(this).setTitle(summary)
+                            .setItems(options, (dialog, index) -> {
+                                if (index == 0) saveDownload(source);
+                                else chooseDestination(source, false);
+                            })
+                            .setNegativeButton(R.string.done, null).show();
+                });
+            } catch (IOException | RuntimeException failure) {
+                notice(R.string.local_unverified);
+            }
+        });
+    }
+
+    private void copyTo(File source, Uri uri) throws IOException {
+        ContentResolver resolver = getContentResolver();
+        DesignFiles.copyVerified(source, new DesignFiles.Destination() {
+            @Override public OutputStream write() throws IOException {
+                return resolver.openOutputStream(uri, "wt");
+            }
+            @Override public InputStream read() throws IOException {
+                return resolver.openInputStream(uri);
+            }
+        });
+    }
+
+    /** Insert a new download. Only publish it after read-back, and never
+     * replace an existing document or delete a user-selected URI. */
+    private void saveDownload(File source) {
+        IO.execute(() -> {
+            ContentResolver resolver = getContentResolver();
+            Uri created = null;
+            boolean published = false;
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, source.getName());
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PocketCAD/");
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                created = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (created == null) throw new IOException("Cannot create a download");
+                copyTo(source, created);
+                values.clear();
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                if (resolver.update(created, values, null, null) != 1) throw new IOException("Cannot publish a download");
+                published = true;
+                String name = displayName(created);
+                String message = getString(R.string.download_ok, name == null ? "" : name);
+                runOnUiThread(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show());
+            } catch (IOException | RuntimeException failure) {
+                notice(R.string.copy_failed);
+            } finally {
+                if (!published && created != null) {
+                    try { resolver.delete(created, null, null); }
+                    catch (RuntimeException ignored) { /* Only this unpublished row can expire. */ }
+                }
+            }
+        });
     }
 
     /** Keep format selection in the CAD tool and replace only the editable base name. */
@@ -91,7 +171,7 @@ public class PocketActivity extends NativeActivity {
 
     private File imports() { return new File(getFilesDir(), "design-imports"); }
 
-    private String importDocument(Uri uri) throws IOException {
+    private String displayName(Uri uri) {
         String name = null;
         String[] projection = { OpenableColumns.DISPLAY_NAME };
         try (Cursor cursor = getContentResolver().query(uri, projection, null, null, null)) {
@@ -99,7 +179,12 @@ public class PocketActivity extends NativeActivity {
                 int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                 if (column >= 0) name = cursor.getString(column);
             }
-        }
+        } catch (RuntimeException ignored) { /* A provider may not supply a name. */ }
+        return name;
+    }
+
+    private String importDocument(Uri uri) throws IOException {
+        String name = displayName(uri);
         // Editable project sources must survive Android clearing its cache.
         boolean project = DesignFiles.canOpen(DesignFiles.clean(name));
         File parent = project ? imports() : new File(getCacheDir(), "picked");
@@ -139,22 +224,24 @@ public class PocketActivity extends NativeActivity {
         AlertDialog.Builder actions = new AlertDialog.Builder(this).setTitle(source.getName())
                 .setNegativeButton(android.R.string.cancel,(dialog,which) -> complete(""))
                 .setOnCancelListener(dialog -> complete(""))
-                .setNeutralButton(R.string.copy_title,(dialog,which) -> chooseDestination(source));
+                .setNeutralButton(R.string.copy_title,(dialog,which) -> chooseDestination(source, true));
         if (DesignFiles.canOpen(source.getName())) {
             actions.setPositiveButton(R.string.open_design,(dialog,which) -> complete(source.getAbsolutePath()));
         }
         actions.show();
     }
 
-    private void chooseDestination(File source) {
+    private void chooseDestination(File source, boolean fromPicker) {
         pendingCopy = source;
+        pendingPicker = fromPicker;
         try {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,source.getName());
             startActivityForResult(intent,COPY_REQUEST);
         } catch (RuntimeException failure) {
             pendingCopy = null;
-            complete("");
+            pendingPicker = false;
+            if (fromPicker) complete("");
             notice(R.string.copy_failed);
         }
     }
@@ -174,23 +261,23 @@ public class PocketActivity extends NativeActivity {
             });
         } else if (request == COPY_REQUEST) {
             File source = pendingCopy;
+            boolean fromPicker = pendingPicker;
             pendingCopy = null;
-            if (uri == null) { complete(""); return; }
-            if (source == null) { complete(""); notice(R.string.copy_failed); return; }
+            pendingPicker = false;
+            if (uri == null || source == null) {
+                if (fromPicker) complete("");
+                if (uri != null) notice(R.string.copy_failed);
+                return;
+            }
             IO.execute(() -> {
-                try (InputStream in = Files.newInputStream(source.toPath(),LinkOption.NOFOLLOW_LINKS);
-                     OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                    if (out == null) throw new IOException("Missing output stream");
-                    byte[] block = new byte[65536];
-                    int count;
-                    while ((count = in.read(block)) != -1) out.write(block,0,count);
+                try {
+                    copyTo(source, uri);
+                    notice(R.string.copy_ok);
                 } catch (IOException | RuntimeException failure) {
-                    complete("");
                     notice(R.string.copy_failed);
-                    return;
+                } finally {
+                    if (fromPicker) complete("");
                 }
-                complete("");
-                notice(R.string.copy_ok);
             });
         }
     }

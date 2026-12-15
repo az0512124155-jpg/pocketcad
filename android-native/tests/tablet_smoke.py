@@ -72,10 +72,33 @@ def bounds(node):
     return tuple(map(int, re.findall(r"-?\d+", node.get("bounds"))))
 
 
+def native_control(name):
+    def matches(node):
+        if node.get("enabled") != "true":
+            return False
+        text = node.get("text", "")
+        if name.endswith(".sc"):
+            return text.splitlines()[:1] == [name]
+        if name.startswith("text:"):
+            return text.casefold() == name[5:].casefold()
+        return node.get("resource-id") == name
+
+    # Rendering and a save worker both share the emulator CPUs. Wait for the
+    # actual native dialog rather than guessing when a write will finish.
+    for _ in range(10):
+        nodes = [node for node in tree() if matches(node)]
+        if len(nodes) == 1:
+            return nodes[0]
+        if nodes:
+            raise RuntimeError(f"Ambiguous control {name}")
+        time.sleep(1)
+    (OUTPUT / "missing-control.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    raise RuntimeError(f"Missing active control {name}")
+
+
 def tap(name):
-    nodes = tree()
     if name in TARGETS:
-        surface = next(n for n in nodes if n.get("resource-id") == "android:id/content")
+        surface = next(n for n in tree() if n.get("resource-id") == "android:id/content")
         x, y, r, b = bounds(surface)
         min_height = 620 if name.startswith("palette:") else 1350
         if r - x != 2560 or b - y < min_height:
@@ -83,17 +106,7 @@ def tap(name):
         left, top, right, bottom = TARGETS[name]
         point = x + (left + right) // 2, (y if top >= 0 else b) + (top + bottom) // 2
     else:
-        def matches_label(node):
-            if name.endswith(".sc"):
-                return node.get("text", "").splitlines()[:1] == [name]
-            if name.startswith("text:"):
-                return node.get("text", "") == name[5:]
-            return node.get("resource-id") == name
-
-        matches = [n for n in nodes if matches_label(n) and n.get("enabled") == "true"]
-        if len(matches) != 1:
-            raise RuntimeError(f"Expected one active Android control for {name}")
-        x, y, r, b = bounds(matches[0])
+        x, y, r, b = bounds(native_control(name))
         point = (x + r) // 2, (y + b) // 2
     print("Tap", name, point)
     shell("input", "tap", *map(str, point))
@@ -110,14 +123,31 @@ def screen(name, pid, dimensions=(2560, 1600)):
     print("Captured", name, dimensions)
 
 
-def canvas(region=(450, 520, 2050, 1250)):
+def pixels(width, height):
     capture = adb("exec-out", "screencap")
     w, h, fmt = struct.unpack_from("<III", capture)
     start = len(capture) - w * h * 4
-    if (w, h) != (2560, 1600) or start not in (12, 16) or fmt not in (1, 2, 5):
+    if (w, h) != (width, height) or start not in (12, 16) or fmt not in (1, 2, 5):
         raise RuntimeError(f"Unexpected raw screenshot {w} x {h}, format {fmt}, offset {start}")
+    return memoryview(capture)[start:]
+
+
+def canvas(region=(450, 520, 2050, 1250)):
+    image = pixels(2560, 1600)
     left, top, right, bottom = region
-    return bytes(capture[start + (y*w+x)*4+1] for y in range(top, bottom, 6) for x in range(left, right, 6))
+    return bytes(image[(y*2560+x)*4+1] for y in range(top, bottom, 6) for x in range(left, right, 6))
+
+
+def check_phone_fit():
+    # The grey plate must be present and clear of both phone edges.
+    image = pixels(780, 1688)
+    def body_at(x):
+        return sum(image[(y*780+x)*4+1] < 188 for y in range(640, 1390))
+    sides = [body_at(x) for x in (4, 775)]
+    middle = body_at(390)
+    print("Plate pixels at sides and centre", sides, middle)
+    if max(sides) >= 20 or middle < 35:
+        raise RuntimeError("The fitted design is clipped or missing on the phone")
 
 
 def require_change(first, second, action, changed=True):
@@ -175,13 +205,19 @@ def resize(pid, prefix):
         shell("wm", "size", f"{width}x{height}")
         time.sleep(4)
         screen(f"{prefix}-{name}", pid, (width, height))
+        if name == "phone" and prefix == "07-editor":
+            check_phone_fit()
 
 
-def compare_design(source, result):
+def read_design(result):
     if is_zipfile(io.BytesIO(result)):
         with ZipFile(io.BytesIO(result)) as archive:
             result = archive.read("document.json")
-    old, new = json.loads(source), json.loads(result)
+    return json.loads(result)
+
+
+def compare_design(source, result):
+    old, new = read_design(source), read_design(result)
     if old["units"] != new["units"]:
         raise RuntimeError("Save As changed units")
 
@@ -207,8 +243,7 @@ def wait_for_screen(pid):
 
 def confirm_download(pid, filename, original):
     action = "Save a copy in Downloads › PocketCAD"
-    if not any(node.get("text") == action for node in tree()):
-        raise RuntimeError("The post-save copy action did not appear")
+    native_control("text:" + action)
     tap("text:" + action)
     target = "/sdcard/Download/PocketCAD/" + filename
     expected = hashlib.sha256(original).hexdigest()
@@ -244,6 +279,34 @@ def restart_and_reopen(pid, title, document, download):
     return new_pid
 
 
+def edit_and_save(pid, local, previous, download):
+    # Exercise the actual command search and Save on an existing, reopened
+    # document. The download is a snapshot and must not be silently replaced.
+    tap("bar:search")
+    tap("palette:editor")
+    line = 'solid.box%s{"length":6,"width":7,"height":8}'
+    shell("input text " + shlex.quote(line))
+    time.sleep(3)
+    screen("24-edit-command", pid)
+    shell("input", "keyevent", "KEYCODE_ENTER")
+    time.sleep(6)
+    screen("25-edited", pid)
+    tap("bar:action:0")
+    native_control("text:Done")
+    screen("26-resaved", pid)
+    tap("text:Done")
+    old = read_design(previous)
+    current = read_design(adb("exec-out", "cat " + shlex.quote(local)))
+    if len(current["features"]) != len(old["features"]) + 1:
+        raise RuntimeError("Normal Save did not persist the additional feature")
+    current["features"].pop()
+    compare_design(previous, json.dumps(current).encode())
+    path, expected = download
+    if not shell("sha256sum " + shlex.quote(path)).startswith(expected):
+        raise RuntimeError("Saving the working version changed the published download")
+    print("Verified saved edit and independent download")
+
+
 def check_save_as(pid):
     # Use only the checked-in fixture in the clean preview created by run().
     dest = "/sdcard/Android/data/" + APP + "/files/PocketCAD/"
@@ -270,6 +333,7 @@ def check_save_as(pid):
     tap("bar:home")
     screen("17-hebrew-recent", pid)
     tap("home:save_as")
+    native_control("android:id/button1")
     screen("18-name", pid)
 
     def field():
@@ -288,15 +352,21 @@ def check_save_as(pid):
         if shell("test -s " + shlex.quote(dest + clone) + " && echo ready || echo pending") == "ready":
             break
         time.sleep(1)
+    native_control("text:Done")
     screen("19-copy", pid)
     if not shell("sha256sum " + shlex.quote(dest + title)).startswith(hashlib.sha256(source).hexdigest()):
         raise RuntimeError("Save As changed the source")
     copied = adb("exec-out", "cat " + shlex.quote(dest + clone))
     compare_design(source, copied)
-    return restart_and_reopen(pid, clone, reference, (dest + clone,hashlib.sha256(copied).hexdigest()))
+    download = confirm_download(pid, clone, copied)
+    reopened = restart_and_reopen(pid, clone, reference, download)
+    edit_and_save(reopened, dest + clone, copied, download)
+    return reopened
 
 
-def run(apk):
+def run(apk, scenario):
+    if scenario not in ("files", "views"):
+        raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
         if shell("getprop", "sys.boot_completed") == "1":
@@ -321,6 +391,10 @@ def run(apk):
     tap("home:sample:0")
     time.sleep(6)
     screen("02-model", pid)
+    if scenario == "files":
+        reopened_pid = file_scenario(pid)
+        check_crashes(pid, reopened_pid)
+        return
     original = canvas()
     tap("axis_view:-Y")
     screen("03-front", pid)
@@ -331,8 +405,8 @@ def run(apk):
     tap("axis_view:home")
     screen("05-home-view", pid)
     reset = canvas()
-
-
+    standard_views(pid, reset, front)
+    command_search(pid)
     tap("ribbon:labels")
     screen("06-labels", pid)
     tap("ribbon:view.ribbon_tabs_only")
@@ -340,30 +414,40 @@ def run(apk):
     tap("ribbon:view.ribbon_tabs_only")
     tap("ribbon:labels")
     resize(pid, "07-editor")
+    require_change(original, front, "Front face")
+    require_change(front, top, "Top arrow")
+    require_change(top, reset, "Home view")
+    require_change(reset, canvas(), "Returning to tablet size", False)
+    check_crashes(pid)
+
+
+def file_scenario(pid):
     tap("bar:action:0")
-    time.sleep(3)
+    native_control("android:id/button1")
+    time.sleep(2)
     screen("08-save", pid)
     if not any(n.get("class") == "android.widget.EditText" for n in tree()):
         raise RuntimeError("Save name editor missing")
     tap("android:id/button1")
-    time.sleep(3)
+    native_control("text:Done")
     screen("08a-saved", pid)
-
+    tap("text:Done")
     tap("bar:home")
     screen("09-recent", pid)
     tap("home:layout")
     screen("10-list", pid)
     tap("home:saved_files")
+    native_control("Sample Plate.sc")
     screen("11-files", pid)
     if not any(n.get("text", "").lower().partition("\n")[0].endswith(".sc") for n in tree()):
         raise RuntimeError("The saved design did not appear")
     tap("android:id/button2")
     resize(pid, "12-home")
-    reopened_pid = check_save_as(pid)
-    require_change(original, front, "Front face")
-    require_change(front, top, "Top arrow")
-    require_change(top, reset, "Home view")
-    for active in (pid, reopened_pid):
+    return check_save_as(pid)
+
+
+def check_crashes(*pids):
+    for active in pids:
         if adb("logcat", "-b", "crash", "--pid", active, "-d").strip():
             raise RuntimeError("A crash was logged during the scenario")
 
@@ -373,7 +457,7 @@ if __name__ == "__main__":
         raise SystemExit("This test is for the disposable Actions emulator only")
     OUTPUT.mkdir(exist_ok=True)
     try:
-        run(sys.argv[1])
+        run(sys.argv[1], sys.argv[2])
     finally:
         log = adb("logcat", "-d", "-s", "PocketCAD:I", "AndroidRuntime:E", "libc:F", timeout=30)
         (OUTPUT / "android.log").write_bytes(log)

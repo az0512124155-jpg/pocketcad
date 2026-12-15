@@ -197,8 +197,19 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
         let _language = solidcraft_ui_text::scope(&app.preferences.language);
         app.run(command, params)
     };
+    #[cfg(target_os = "android")]
+    if r.is_ok() {
+        notify_saved(app, app.session.path.as_deref());
+    }
     offer_container(app, &r);
     false
+}
+
+#[cfg(target_os = "android")]
+fn notify_saved(app: &SolveApp, path: Option<&str>) {
+    if let (Some(notify), Some(path)) = (&app.services.design_saved, path) {
+        notify(path);
+    }
 }
 
 /// Run the same host save as [`start`], applying window preview and compression defaults.
@@ -341,6 +352,12 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             let mut background_saved_path: Option<String> = None;
             let (r, cancelled) = match *outcome {
                 Some((copy, Ok(v))) => {
+                    // Use the completed snapshot, even if a different tab is now
+                    // active. Never show a picker during shutdown or on failure.
+                    #[cfg(target_os = "android")]
+                    if !wait {
+                        notify_saved(app, copy.path.as_deref());
+                    }
                     active_outcome = app.session.uid == copy.uid && app.session.document_id == copy.document_id;
                     if active_outcome {
                         let previous = app.session.path.clone();

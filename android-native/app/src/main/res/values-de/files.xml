@@ -4,7 +4,13 @@
     <string name="files_title">Gespeicherte Dateien</string>
     <string name="open_design">Öffnen</string>
     <string name="copy_title">Kopie speichern</string>
-    <string name="copy_failed">Kopieren fehlgeschlagen. Das Original bleibt in PocketCAD.</string>
+    <string name="copy_failed">Kopie konnte nicht geprüft werden. Das Original bleibt in PocketCAD.</string>
+    <string name="saved_local">In PocketCAD gespeichert\n%1$s · %2$s</string>
+    <string name="copy_downloads">Kopie in Downloads › PocketCAD speichern</string>
+    <string name="copy_folder">Kopie in anderem Ordner speichern…</string>
+    <string name="done">Fertig</string>
+    <string name="download_ok">In Downloads › PocketCAD gespeichert\n%1$s</string>
+    <string name="local_unverified">Speichern nicht bestätigt. Vor dem Schließen die gespeicherten Dateien prüfen.</string>
     <string name="copy_ok">Kopie gespeichert</string>
     <string name="save_name">Speichern unter</string>
     <string name="save_action">Speichern</string>

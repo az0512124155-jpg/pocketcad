@@ -1,10 +1,10 @@
 {
-  "ar": {"pocketcad.cube_back": "خلف", "pocketcad.cube_left": "يسار"},
-  "de": {"pocketcad.cube_back": "Hinten", "pocketcad.cube_left": "Links"},
-  "en": {"pocketcad.cube_back": "Back", "pocketcad.cube_left": "Left"},
-  "he": {"pocketcad.cube_back": "אחור", "pocketcad.cube_left": "שמאל"},
-  "ja": {"pocketcad.cube_back": "背面", "pocketcad.cube_left": "左"},
-  "ko": {"pocketcad.cube_back": "후면", "pocketcad.cube_left": "왼쪽"},
-  "vi": {"pocketcad.cube_back": "Sau", "pocketcad.cube_left": "Trái"},
-  "zh": {"pocketcad.cube_back": "后面", "pocketcad.cube_left": "左面"}
+  "ar": {"pocketcad.cube_back": "خلف", "pocketcad.cube_left": "يسار", "pocketcad.standard_views": "طرق العرض القياسية", "pocketcad.view_cube": "مكعب العرض"},
+  "de": {"pocketcad.cube_back": "Hinten", "pocketcad.cube_left": "Links", "pocketcad.standard_views": "Standardansichten", "pocketcad.view_cube": "Ansichtswürfel"},
+  "en": {"pocketcad.cube_back": "Back", "pocketcad.cube_left": "Left", "pocketcad.standard_views": "Standard views", "pocketcad.view_cube": "View cube"},
+  "he": {"pocketcad.cube_back": "אחור", "pocketcad.cube_left": "שמאל", "pocketcad.standard_views": "מבטים רגילים", "pocketcad.view_cube": "קוביית תצוגה"},
+  "ja": {"pocketcad.cube_back": "背面", "pocketcad.cube_left": "左", "pocketcad.standard_views": "標準ビュー", "pocketcad.view_cube": "ビューキューブ"},
+  "ko": {"pocketcad.cube_back": "후면", "pocketcad.cube_left": "왼쪽", "pocketcad.standard_views": "표준 뷰", "pocketcad.view_cube": "뷰 큐브"},
+  "vi": {"pocketcad.cube_back": "Sau", "pocketcad.cube_left": "Trái", "pocketcad.standard_views": "Góc nhìn chuẩn", "pocketcad.view_cube": "Khối điều hướng"},
+  "zh": {"pocketcad.cube_back": "后面", "pocketcad.cube_left": "左面", "pocketcad.standard_views": "标准视图", "pocketcad.view_cube": "视图立方体"}
 }

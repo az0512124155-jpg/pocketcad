@@ -395,9 +395,23 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             vec2(width, t.control_height),
         )
     });
-    let field_size = egui::lerp(closed.size()..=vec2(width, t.control_height + t.space_12), progress);
-    let pos = pos2(closed.right() - field_size.x, closed.top());
-    let height = (screen.bottom() - pos.y - field_size.y - t.space_8).max(t.space_24 * 4.0);
+    let touch = crate::prefs::TABLET_DEFAULTS && (open || progress > 0.0);
+    let field_rect = if touch {
+        ui_kit::CommandSearch::touch_bounds(screen)
+    } else {
+        let size = egui::lerp(closed.size()..=vec2(width, t.control_height + t.space_12), progress);
+        Rect::from_min_size(pos2(closed.right() - size.x, closed.top()), size)
+    };
+    let pos = field_rect.min;
+    let field_size = field_rect.size();
+    let room = screen.bottom() - field_rect.bottom() - t.space_8;
+    let height = if touch { room.max(0.0) } else { room.max(t.space_24 * 4.0) };
+    let scroll_height = if touch {
+        // Gap above the sheet, then its top and bottom padding. No keyboard hints.
+        (height - t.space_6 * 2.0 - t.space_4).max(0.0)
+    } else {
+        (height - t.control_height * 4.0).max(t.control_height)
+    };
     static SEARCH: std::sync::LazyLock<Result<CommandSearch, crate::ui_intent::IdError>> = std::sync::LazyLock::new(CommandSearch::new);
     let Ok(search) = SEARCH.as_ref() else { return };
     let sink = app.ui_runtime.post();
@@ -427,6 +441,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         )
     });
     let mut open_field = false;
+    let mut dismiss = false;
     let mut picked = None;
     let mut menu = None;
     // The command result under the pointer, when it has a place on the ribbon to show.
@@ -455,7 +470,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let invalid = typed(&query).is_some_and(|(_, result)| result.is_err());
                     let key = crate::keymap::display_for(app, "ui.palette");
-                    let field = ui_kit::CommandSearch::field(
+                    let mut field = ui_kit::CommandSearch::field(
                         ui,
                         &mut query,
                         invalid,
@@ -477,6 +492,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                             ctx.request_repaint();
                         }
                         return;
+                    }
+                    if touch && open {
+                        dismiss = ui_kit::CommandSearch::touch_action(ui, field_rect, &mut field, &mut query);
                     }
                     if field.changed() {
                         app.sbox.index = 0;
@@ -508,7 +526,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     ui.add_space(t.space_6 * progress);
                     ui.add_enabled_ui(open, |ui| {
                         ui_kit::CommandSearch::sheet(ui, field_size.x, progress, mode.is_some(), |ui| {
-                            egui::ScrollArea::vertical().max_height((height - t.control_height * 4.0).max(t.control_height)).show(ui, |ui| {
+                            let mut scroll = egui::ScrollArea::vertical().max_height(scroll_height);
+                            if touch {
+                                scroll = scroll.min_scrolled_height(scroll_height.min(field_size.y));
+                                if field.changed() {
+                                    scroll = scroll.vertical_scroll_offset(0.0);
+                                }
+                            }
+                            scroll.show(ui, |ui| {
                                 if let Some(TypedResult { command: id, params: result, row: result_row }) = mode {
                                     let label = ui_kit::present::resolve(&result_row.label);
                                     let icon = result_row.icon.as_ref().map_or("", |i| i.0.as_str());
@@ -606,7 +631,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                                         });
                                         ui.add_space(t.space_8);
                                     }
-                                    if empty {
+                                    if empty && !touch {
                                         ui_kit::text(
                                             ui,
                                             &tr!("search.try", example = r#"solid.extrude {"distance": 20}"#),
@@ -668,7 +693,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         app.sbox.focus = true;
     }
     let mut retain_line = false;
-    if enter || picked.is_some() {
+    if !dismiss && (enter || picked.is_some()) {
         if let Some(mode) = mode {
             // Invalid submissions retain the old error, while the field remains editable.
             if let Err(error) = &mode.params {
@@ -687,7 +712,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         }
     }
     let outside = ctx.input(|i| i.pointer.any_pressed()) && !response.response.contains_pointer();
-    if esc || outside {
+    if esc || outside || dismiss {
         post(search.id().as_node_id(), Act::Dismiss, Phase::Commit);
         retain_line = false;
     }

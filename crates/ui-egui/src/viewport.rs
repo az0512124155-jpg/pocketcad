@@ -307,6 +307,10 @@ pub struct ViewportState {
     last_pick: Option<(u64, Vec<Hit>)>,
     alignment_hover: Option<(u64, Pos2, Option<Rect>, Option<(Hit, Option<Sel>)>)>,
     pub rect: Option<Rect>,
+    /// The last settled fit on Android. Reuse its framing policy only while
+    /// the same design and camera are still visible.
+    #[cfg(target_os = "android")]
+    pub(crate) fitted_window: Option<FittedWindow>,
     /// Model bodies whose projected bounds are too narrow for ordinary shaded edges.
     thin_edges: std::sync::Mutex<ThinEdges>,
     /// The view being drawn when the window shows several together ([`crate::view_tiles`]): its
@@ -10905,6 +10909,47 @@ impl ViewportState {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
         Some(*slots.entry(self.tile).or_insert_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
     }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy)]
+pub(crate) struct FittedWindow {
+    pub size: egui::Vec2,
+    pub session: u64,
+    pub view: u64,
+    pub camera: Camera,
+    pub bounds: solidcraft_engine::geom::Aabb3,
+    pub shared: bool,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl FittedWindow {
+    pub(crate) fn follows(self, size: egui::Vec2, session: u64, view: u64, camera: Camera) -> bool {
+        size.is_finite()
+            && size.min_elem() > 0.0
+            && (size - self.size).abs().max_elem() > 1.0
+            && self.session == session
+            && self.view == view
+            && self.camera == camera
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn android_fit_follows_rotation_but_never_resets_manual_navigation() {
+    let camera = Camera::default();
+    let tablet = egui::vec2(1280.0, 800.0);
+    let phone = egui::vec2(390.0, 844.0);
+    let fit = FittedWindow { size: tablet, session: 3, view: 2, camera, bounds: solidcraft_engine::geom::Aabb3::EMPTY, shared: true };
+    assert!(fit.follows(phone, 3, 2, camera));
+    assert!(!fit.follows(tablet, 3, 2, camera));
+    assert!(!fit.follows(egui::Vec2::ZERO, 3, 2, camera));
+    assert!(!fit.follows(phone, 4, 2, camera));
+    assert!(!fit.follows(phone, 3, 1, camera));
+    assert!(!fit.follows(phone, 3, 2, Camera { distance: camera.distance / 2.0, ..camera }));
+    let mut panned = camera;
+    panned.target.x += 1.0;
+    assert!(!fit.follows(phone, 3, 2, panned));
 }
 
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {

@@ -672,12 +672,66 @@ fn display_menu(app: &SolveApp) -> Menu {
     if crate::agent_chat::shown(app) {
         entries.push(row("agent_chat", tr!(app, "navbar.agent_chat"), "agent_chat", "view:agent_chat", app.agent_chat.open));
     }
+    // Display settings stay open for multiple edits. Picking a view instead
+    // returns to the canvas immediately, even when Display was under More.
+    if crate::prefs::TABLET_DEFAULTS
+        && let Some(mut views) = touch_views(app)
+    {
+        for item in &mut entries {
+            item.keep_open = true;
+        }
+        views.push(ui_kit::Item::sep());
+        views.extend(entries);
+        return Menu { entries: views, close_on_pick: true };
+    }
     Menu { entries, close_on_pick: false }
+}
+
+/// Resolve the card under the bar. In a tiled layout it can differ from
+/// the active tab. Never toggle another card if the first one disappears.
+fn compass_target(app: &SolveApp) -> Option<(u64, bool)> {
+    if !canvas_caps(app).orbit {
+        return None;
+    }
+    let views = &app.docs.views;
+    let view = match app.viewport.compass_view {
+        Some(id) => views.get(id)?,
+        None => views.active(),
+    };
+    view.kind.can_tile().then_some((view.id, view.compass))
+}
+
+/// The six faces remain reachable as named commands when the navigator is
+/// hidden or too oblique to select comfortably. Use the same camera commands
+/// as the keyboard shortcuts, including the isometric view.
+fn touch_views(app: &SolveApp) -> Option<Vec<ui_kit::Item>> {
+    let (_, shown) = compass_target(app)?;
+    let mut views = menu_row("standard_views", tr!(app, "pocketcad.standard_views"), "camera", "view:standard_views");
+    for id in ["front", "back", "left", "right", "top", "bottom", "isometric"] {
+        views.children.push(menu_row(format!("view.{id}"), app.tr_by_id(&format!("cmd.view_{id}")), "", format!("view:standard:{id}")));
+    }
+    let (label, icon) = if crate::view_gizmo::style(app) == crate::prefs::NavigatorStyle::Axes {
+        (tr!(app, "pocketcad.view_cube"), "box")
+    } else {
+        (tr!(app, "view_compass.visibility"), "origin")
+    };
+    let mut cube = menu_row("view.compass", label, icon, "view:compass_toggle");
+    cube.checked = Some(shown);
+    cube.selected = shown;
+    Some(vec![cube, views])
 }
 
 /// A View menu pick.
 fn display_pick(app: &mut SolveApp, item: &str) {
     match item {
+        "view.compass" => {
+            if let Some((view, shown)) = compass_target(app)
+                && let Err(error) = app.run("view.set_compass", json!({"view": view, "on": !shown}))
+            {
+                app.set_status(error, true);
+            }
+        }
+        id if solidcraft_engine::standard_view(id).is_some() && compass_target(app).is_some() => app.start(id),
         "performance" | "quality" => {
             let _ = app.run("view.graphics_preset", json!({"preset":item}));
         }
@@ -766,6 +820,30 @@ mod tests {
             assert_eq!(view.hidden, render);
             assert_eq!(view.tip, if render { tr!(app, "navbar.custom.hidden_render") } else { "Selection mode · Faces & edges" }, "{render}");
         }
+    }
+
+    #[test]
+    fn touch_views_keep_directions_available_when_the_current_cube_is_hidden() {
+        let mut app = crate::SolveApp::new(Default::default(), Default::default());
+        let first = app.docs.views.active().id;
+        let other = app.docs.views.open(solidcraft_views::ViewKind::Model, None, false);
+        app.docs.views.activate(first);
+        app.viewport.compass_view = Some(other);
+        let camera = app.cam;
+        for shown in [true, false, true] {
+            let rows = touch_views(&app).unwrap();
+            assert_eq!(rows[0].checked, Some(shown));
+            assert_eq!(rows[1].children.len(), 7);
+            assert!(rows[1].children.iter().all(|row| solidcraft_engine::standard_view(&row.id).is_some()));
+            assert!(app.docs.views.get(first).unwrap().compass);
+            assert_eq!(app.docs.views.get(other).unwrap().compass, shown);
+            assert_eq!(camera, app.cam);
+            display_pick(&mut app, &rows[0].id);
+        }
+        app.viewport.compass_view = Some(u64::MAX);
+        assert!(touch_views(&app).is_none());
+        display_pick(&mut app, "view.compass");
+        assert!(app.docs.views.get(first).unwrap().compass);
     }
 
     #[test]

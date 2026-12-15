@@ -780,6 +780,9 @@ pub struct Services {
     /// Show Android's app-local designs and exports for copying to a user-selected location.
     #[cfg(target_os = "android")]
     pub saved_files: Option<Box<dyn Fn() -> Option<FilePickerFuture>>>,
+    /// Offer a device copy after a user-initiated design save has actually completed.
+    #[cfg(target_os = "android")]
+    pub design_saved: Option<Box<dyn Fn(&str)>>,
     /// Where the ticket server's sign-in is kept: the system keyring (the browser's storage on
     /// the web). Never a plain file.
     pub ticket_secrets: Option<std::sync::Arc<dyn agent_chat::backend::Secrets>>,
@@ -5293,6 +5296,28 @@ impl SolveApp {
 
     fn resolve_fit(&mut self, ctx: &egui::Context) {
         viewport::refresh_layout(self, ctx);
+        // Use the surface size, not the IME-adjusted content area. A rotation
+        // can clip a fitted design, whereas opening a keyboard must not move it.
+        #[cfg(target_os = "android")]
+        if self.pending_fit.is_none()
+            && self.cam_anim.is_none()
+            && let Some(fit) = self.viewport.fitted_window
+            && fit.follows(ctx.viewport_rect().size(), self.session.uid, self.docs.views.active().id, self.cam)
+            && !self.home.open
+            && !self.docs.views.is_tiled()
+            && self.session.active_sketch.is_none()
+            && self.session.forms_prototype.is_none()
+            && !drawing_workspace::active(self)
+            && !render_workspace::active(self)
+            && !dialogs_sheet::flat_active(self)
+        {
+            self.viewport.fitted_window = None;
+            let bounds = viewport::view_bounds(self);
+            if !bounds.is_empty() && bounds.min == fit.bounds.min && bounds.max == fit.bounds.max {
+                self.fit_waits = 0;
+                self.pending_fit = Some((self.cam, bounds, false, fit.shared));
+            }
+        }
         if self.fit_waits < Self::FIT_WAITS && render_workspace::wait_entry_fit_layout(self) {
             self.fit_waits += 1;
             ctx.request_repaint();
@@ -5329,6 +5354,17 @@ impl SolveApp {
                 return;
             };
             self.fit_waits = 0;
+            #[cfg(target_os = "android")]
+            {
+                self.viewport.fitted_window = (!want.is_empty() && !self.docs.views.is_tiled()).then(|| viewport::FittedWindow {
+                    size: ctx.viewport_rect().size(),
+                    session: self.session.uid,
+                    view: self.docs.views.active().id,
+                    camera: to,
+                    bounds: want,
+                    shared,
+                });
+            }
             if animate {
                 let screen_up_turn = self.cam_anim.as_ref().is_some_and(CameraAnim::is_screen_up_turn);
                 self.animate_to(to);

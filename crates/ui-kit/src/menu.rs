@@ -11,6 +11,12 @@ use std::sync::Arc;
 mod grid;
 #[path = "menu_popup.rs"]
 mod popup;
+
+/// Keep pointer layouts dense. On touch, share a minimum target size across
+/// measurement, row painting, the secondary action and scroll calculations.
+fn action_size(base: f32) -> f32 {
+    if crate::ribbon::TOUCH { base.max(crate::ribbon::TOUCH_TARGET) } else { base }
+}
 pub use grid::GridPin;
 pub use popup::{MenuAnchor, MenuOutput, place};
 
@@ -656,8 +662,11 @@ impl<'a> MenuItem<'a> {
         } else {
             ui.available_width()
         };
-        let (r, response) =
-            ui.allocate_exact_size(vec2(width, t.control_height + t.space_2), if self.enabled { Sense::click() } else { Sense::hover() });
+        // Some inline callers own a single fixed-height row. Keep text and
+        // tooltips inside it instead of growing through the following row.
+        let base = t.control_height + t.space_2;
+        let height = action_size(base).min(ui.available_height().max(base));
+        let (r, response) = ui.allocate_exact_size(vec2(width, height), if self.enabled { Sense::click() } else { Sense::hover() });
         self.paint(ui, r, &response, 0.0);
         response
     }
@@ -690,7 +699,8 @@ impl<'a> MenuItem<'a> {
             painter.rect_filled(r, t.control_radius, t.accent_soft);
         }
         let indent = t.space_16 * self.indent.min(16) as f32;
-        let icon = Rect::from_center_size(pos2(r.left() + indent + t.control_height / 2.0, r.center().y), vec2(t.space_16, t.space_16));
+        let icon_x = if crate::ribbon::TOUCH && !self.show_label { r.center().x } else { r.left() + indent + t.control_height / 2.0 };
+        let icon = Rect::from_center_size(pos2(icon_x, r.center().y), vec2(t.space_16, t.space_16));
         if let Some(on) = self.checked.filter(|_| self.icon.is_blank()) {
             if self.radio {
                 painter.circle_stroke(icon.center(), t.space_4, Stroke::new(1.0, dim));
@@ -813,8 +823,8 @@ fn scroll_rows_reveal<R>(ui: &mut Ui, id: egui::Id, room: f32, estimate: f32, re
         return rows.inner;
     }
     // Preserve a complete action row before spending the remaining room on bars.
-    let row = t.control_height + t.space_2;
-    let bar = t.control_height.min(((room - row) / 2.0).max(0.0));
+    let row = action_size(t.control_height + t.space_2);
+    let bar = action_size(t.control_height).min(((room - row) / 2.0).max(0.0));
     let view = (room - 2.0 * bar).max(0.0);
     let end = (state.content - view).max(0.0);
     let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
@@ -986,8 +996,28 @@ mod tests {
         }
         let t = Tokens::get();
         let height = Menu::height(&items) - Menu::frame().total_margin().sum().y;
-        assert_eq!(height, ItemDetail::row_height(2) + t.control_height + t.space_2, "a large row is taller than a compact one");
-        assert!(ItemDetail::row_height(2) > t.control_height + t.space_2);
+        let compact = action_size(t.control_height + t.space_2);
+        assert_eq!(height, ItemDetail::row_height(2) + compact, "a large row is taller than a compact one");
+        assert!(ItemDetail::row_height(2) > compact);
+    }
+
+    #[test]
+    fn menu_actions_use_their_measured_height_and_keep_the_secondary_target_separate() {
+        let ctx = crate::test_support::context();
+        let items =
+            [Item::action("one", "Plate", "body").secondary(Item::action("more", "More", "dots")), Item::action("two", "View cube", "origin")];
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(216.0, 220.0))), ..Default::default() };
+        let mut rows = Vec::new();
+        crate::test_support::raw_frame(&ctx, input, |ui| {
+            rows = Menu::items(ui, egui::Id::unique("menu_targets"), &items, false).rows;
+        });
+        let find = |id| rows.iter().find(|(item, _)| item.id == id).unwrap().1.rect;
+        let (one, more, two) = (find("one"), find("more"), find("two"));
+        assert!(one.right() <= more.left() && one.bottom() <= two.top());
+        assert_eq!(one.height() + two.height(), Menu::height(&items) - Menu::frame().total_margin().sum().y);
+        if crate::ribbon::TOUCH {
+            assert!(one.height().min(more.width()) >= crate::ribbon::TOUCH_TARGET);
+        }
     }
 
     #[test]
@@ -1735,7 +1765,9 @@ mod tests {
             false,
         );
         let drag = frame(vec![egui::Event::PointerMoved(at + vec2(40.0, 0.0))], false);
-        assert!(drag.rows.iter().any(|(item, response)| item.id == "command" && response.drag_started()), "the host receives the real drag response");
+        let row = &drag.rows.iter().find(|(item, _)| item.id == "command").unwrap().1;
+        assert_eq!(row.drag_started(), !crate::ribbon::TOUCH, "touch leaves a drag to the scroll area, desktop delivers it to the host");
+        assert!(drag.picked.is_none());
         let preview = frame(vec![egui::Event::PointerMoved(at + vec2(60.0, 0.0))], true);
         assert!(preview.rows.iter().all(|(_, response)| !response.drag_started() && !response.enabled()));
         assert!(preview.picked.is_none());

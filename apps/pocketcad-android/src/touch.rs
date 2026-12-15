@@ -39,6 +39,30 @@ pub(crate) fn content_ui(ui: &mut egui::Ui) -> egui::Ui {
     content
 }
 
+/// Android Back arrives as BrowserBack. Give a foreground menu, search or modal
+/// the same cancellation path as Escape. Outside those surfaces preserve Back
+/// for editing in place. Holding the key must not dismiss the next surface.
+pub(crate) fn overlay_back(raw: &mut egui::RawInput, dismissing: &mut bool, overlay: impl Fn() -> bool) {
+    raw.events.retain_mut(|event| {
+        let egui::Event::Key { key: key @ egui::Key::BrowserBack, pressed, repeat, modifiers, .. } = event else {
+            return true;
+        };
+        if *pressed && !*repeat {
+            *dismissing = modifiers.is_none() && overlay();
+        }
+        if *dismissing {
+            if *pressed && *repeat {
+                return false;
+            }
+            *key = egui::Key::Escape;
+            if !*pressed {
+                *dismissing = false;
+            }
+        }
+        true
+    });
+}
+
 /// egui-winit emits PointerGone without a release when the primary touch cancels.
 pub(crate) fn cancel_pointer(ctx: &Context, raw: &mut RawInput) {
     let mut start = 0;
@@ -120,6 +144,23 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn back_cancels_one_overlay_and_preserves_non_overlay_keys() {
+        let key = |key, pressed, repeat| egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE };
+        let back = egui::Key::BrowserBack;
+        let mut routed = false;
+        let mut raw = egui::RawInput { events: vec![key(back, true, false)], ..Default::default() };
+        super::overlay_back(&mut raw, &mut routed, || true);
+        assert_eq!(raw.events, [key(egui::Key::Escape, true, false)]);
+        raw.events = vec![key(back, true, true), key(back, false, false), key(back, true, false), key(back, false, false)];
+        super::overlay_back(&mut raw, &mut routed, || false);
+        assert_eq!(raw.events, [key(egui::Key::Escape, false, false), key(back, true, false), key(back, false, false)]);
+        raw.events = vec![key(egui::Key::Enter, true, false), key(back, true, false), key(back, false, false)];
+        super::overlay_back(&mut raw, &mut routed, || true);
+        assert_eq!(raw.events, [key(egui::Key::Enter, true, false), key(egui::Key::Escape, true, false), key(egui::Key::Escape, false, false)]);
+        assert!(!routed);
     }
 
     fn button(pressed: bool) -> Event {

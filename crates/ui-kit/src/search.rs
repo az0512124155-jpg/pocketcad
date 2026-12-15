@@ -52,6 +52,39 @@ impl CommandSearch {
         t.form_card_width * 2.0 - t.space_8
     }
 
+    /// The tablet bar owns the closed button. Keep its expanded editor near the
+    /// top of the usable surface even when the software keyboard shortens it.
+    pub fn touch_bounds(screen: Rect) -> Rect {
+        let t = Tokens::get();
+        let width = Self::width().min((screen.width() - 2.0 * t.space_8).max(0.0));
+        let height = (crate::ribbon::TOUCH_TARGET + t.space_4).max(t.control_height);
+        let top = (screen.height() - 5.0 * height).clamp(t.space_8, t.control_height * 2.0);
+        Rect::from_min_size(pos2(screen.center().x - width / 2.0, screen.top() + top), vec2(width, height))
+    }
+
+    /// The trailing control clears a query first. In an empty field it dismisses
+    /// the sheet. Keep the editor focused so a second search can start directly.
+    pub fn touch_action(ui: &mut Ui, bounds: Rect, field: &mut Response, value: &mut String) -> bool {
+        let t = Tokens::get();
+        let target = crate::ribbon::TOUCH_TARGET;
+        let rect = Rect::from_center_size(bounds.right_center() - vec2(target / 2.0 + t.space_2, 0.0), vec2(target, target));
+        let empty = value.is_empty();
+        let (id, label) = if empty { ("palette:close", "ui.close") } else { ("palette:clear", "parts_library.clear_search") };
+        let action = super::icon_button_at(ui, rect, "close", label);
+        solidcraft_ui_registry::publish_target(id, action.rect);
+        if !action.clicked() {
+            return false;
+        }
+        if empty {
+            return true;
+        }
+        value.clear();
+        field.mark_changed();
+        field.request_focus();
+        ui.ctx().request_repaint();
+        false
+    }
+
     /// Reserve the translated hint at the exact editor font, plus compact controls.
     /// The small text allowance covers pixel rounding and the editor's caret. `key` is command
     /// search's own key (#12190): its cap, or none when the user took it away.
@@ -145,9 +178,13 @@ impl CommandSearch {
             "zoom",
             1.0,
         );
-        let cap = if open { Some("Esc") } else { key };
-        let key_width = cap
-            .map_or(0.0, |cap| Self::key_with_padding(ui, r.right_center() - vec2(spacing.right, 0.0), cap, spacing.key_padding) + spacing.key_gap);
+        let touch = crate::ribbon::TOUCH && open && height >= crate::ribbon::TOUCH_TARGET;
+        let key_width = if touch {
+            crate::ribbon::TOUCH_TARGET + t.space_2
+        } else {
+            let cap = if open { Some("Esc") } else { key };
+            cap.map_or(0.0, |cap| Self::key_with_padding(ui, r.right_center() - vec2(spacing.right, 0.0), cap, spacing.key_padding) + spacing.key_gap)
+        };
         let editor_left = (r.left() + spacing.left + t.space_16 + spacing.icon_gap).min(r.right());
         let editor = Rect::from_min_max(pos2(editor_left, r.top()), pos2((r.right() - spacing.right - key_width).max(editor_left), r.bottom()));
         let mono = value.contains('{');
@@ -174,7 +211,7 @@ impl CommandSearch {
         if focus {
             response.request_focus();
         }
-        if ui.rect_contains_pointer(r) {
+        if ui.rect_contains_pointer(if touch { editor } else { r }) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
         solidcraft_ui_registry::publish_target("ribbon:search", r);
@@ -236,7 +273,9 @@ impl CommandSearch {
             },
         );
         child.add_space(t.space_6);
-        Self::footer(&mut child, command);
+        if !crate::ribbon::TOUCH {
+            Self::footer(&mut child, command);
+        }
         let natural = child.min_rect().height();
         ui.ctx().data_mut(|d| d.insert_temp(id, natural));
         if (known - natural).abs() > 0.5 {
@@ -277,13 +316,12 @@ impl CommandSearch {
 }
 
 impl super::MenuItem<'_> {
-    /// 38 pt search row: shared menu states, 26 pt tile, highlighted match, path and keycap.
+    /// Shared menu states, icon tile, highlighted match, path and optional badge.
     pub fn search_row(&self, ui: &mut Ui, query: &str, path: &str, badge: Option<SearchBadge>) -> Response {
         let t = Tokens::get();
-        let (r, response) = ui.allocate_exact_size(
-            vec2(ui.available_width(), t.control_height + t.space_10),
-            if self.enabled { Sense::click() } else { Sense::hover() },
-        );
+        let height = t.control_height + t.space_10;
+        let height = if crate::ribbon::TOUCH { height.max(crate::ribbon::TOUCH_TARGET + t.space_4) } else { height };
+        let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), if self.enabled { Sense::click() } else { Sense::hover() });
         let hot = self.enabled && (self.highlighted || response.hovered());
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
         if hot {
@@ -296,7 +334,10 @@ impl super::MenuItem<'_> {
         painter.rect_filled(tile, CommandSearch::inner_radius(), if hot { t.accent_soft } else { t.dialog_footer });
         self.icon.paint_plain(&painter, tile.shrink(t.space_6), if self.enabled { 1.0 } else { 0.4 });
         let right = r.right() - t.space_8;
-        let key_width = if self.shortcut.is_empty() {
+        // Shortcuts are keyboard hints. A long translated badge on a split
+        // screen must not cover the command name or its icon.
+        let left = tile.right() + t.space_10;
+        let key_width = if self.shortcut.is_empty() || (crate::ribbon::TOUCH && badge.is_none()) {
             0.0
         } else if let Some(badge) = badge {
             let ink = match badge {
@@ -306,22 +347,25 @@ impl super::MenuItem<'_> {
             };
             let galley = painter.layout_no_wrap(self.shortcut.to_owned(), crate::type_face::semibold(t.font_small), ink);
             let size = galley.size() + vec2(t.space_16, t.space_4);
-            let rect = Rect::from_min_size(pos2(right - size.x, r.center().y - size.y / 2.0), size);
-            painter.rect_filled(
-                rect,
-                CommandSearch::inner_radius(),
-                match badge {
-                    SearchBadge::Invalid => t.form_error_fill,
-                    SearchBadge::Valid => t.form_success_fill,
-                    SearchBadge::Kind => t.dialog_footer,
-                },
-            );
-            painter.galley(rect.min + vec2(t.space_8, t.space_2), galley, ink);
-            size.x + t.space_10
+            if crate::ribbon::TOUCH && size.x + t.space_10 > (right - left) * 0.45 {
+                0.0
+            } else {
+                let rect = Rect::from_min_size(pos2(right - size.x, r.center().y - size.y / 2.0), size);
+                painter.rect_filled(
+                    rect,
+                    CommandSearch::inner_radius(),
+                    match badge {
+                        SearchBadge::Invalid => t.form_error_fill,
+                        SearchBadge::Valid => t.form_success_fill,
+                        SearchBadge::Kind => t.dialog_footer,
+                    },
+                );
+                painter.galley(rect.min + vec2(t.space_8, t.space_2), galley, ink);
+                size.x + t.space_10
+            }
         } else {
             CommandSearch::key(ui, pos2(right, r.center().y), self.shortcut) + t.space_10
         };
-        let left = tile.right() + t.space_10;
         let label = self.label;
         let normal = egui::TextFormat::simple(FontId::proportional(t.font_label), if self.enabled { t.form_ink } else { t.form_dim });
         let mut job = egui::text::LayoutJob::default();
@@ -358,8 +402,9 @@ impl super::MenuItem<'_> {
         job.wrap.max_width = (right - key_width - left).max(0.0);
         job.wrap.max_rows = 1;
         let galley = painter.layout_job(job);
-        painter.galley(pos2(left, r.top() + t.space_3), galley, t.form_ink);
-        let path_rect = Rect::from_min_max(pos2(left, r.center().y), pos2((right - key_width).max(left), r.bottom() - t.space_2));
+        let inset = if crate::ribbon::TOUCH { ((height - t.control_height - t.space_10) / 2.0).max(0.0) } else { 0.0 };
+        painter.galley(pos2(left, r.top() + t.space_3 + inset), galley, t.form_ink);
+        let path_rect = Rect::from_min_max(pos2(left, r.center().y), pos2((right - key_width).max(left), r.bottom() - t.space_2 - inset));
         if let Some((tab, group)) = path.split_once('›') {
             let tab = painter.layout_no_wrap(tab.trim().to_owned(), FontId::proportional(t.font_small), t.form_dim);
             let x = (left + tab.size().x + t.space_6).min(path_rect.right());
@@ -385,6 +430,44 @@ impl super::MenuItem<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_command_search_clears_then_closes_with_the_keyboard_up() {
+        use crate::test_support::{context, pointer};
+        use solidcraft_ui_registry as registry;
+        for (width, height) in [(200.0, 166.0), (390.0, 316.0), (800.0, 190.0), (1280.0, 736.0)] {
+            let ctx = context();
+            let screen = Rect::from_min_size(pos2(6.0, 24.0), vec2(width, height));
+            let bounds = CommandSearch::touch_bounds(screen);
+            assert!(screen.contains_rect(bounds));
+            assert_eq!(bounds.center().x, screen.center().x);
+            assert!(bounds.bottom() + crate::ribbon::TOUCH_TARGET + Tokens::get().space_24 <= screen.bottom());
+            let mut query = String::from("extrude");
+            for step in 0..7 {
+                let events = match step {
+                    2 | 3 => pointer(registry::handle_at("palette:clear").unwrap(), step == 2),
+                    5 | 6 => pointer(registry::handle_at("palette:close").unwrap(), step == 5),
+                    _ => Vec::new(),
+                };
+                registry::clear_handles();
+                let mut dismiss = false;
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+                        let geometry =
+                            SearchFieldGeometry { height: bounds.height(), radius: CommandSearch::field_radius(1.0, false), progress: 1.0 };
+                        let mut field = CommandSearch::field(ui, &mut query, false, step == 0, true, geometry, None, 128);
+                        dismiss |= CommandSearch::touch_action(ui, bounds, &mut field, &mut query);
+                    });
+                });
+                output.textures_delta.clear();
+                assert_eq!(query.is_empty(), step >= 3);
+                assert_eq!(dismiss, step == 6);
+                let action = registry::rect_of("palette:clear").or_else(|| registry::rect_of("palette:close")).unwrap();
+                assert!(bounds.contains_rect(action));
+                assert!(action.width().min(action.height()) >= crate::ribbon::TOUCH_TARGET);
+            }
+        }
+    }
 
     #[test]
     fn search_corners_interpolate_and_nested_arcs_are_concentric() {

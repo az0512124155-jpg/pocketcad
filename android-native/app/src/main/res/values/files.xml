@@ -4,7 +4,13 @@
     <string name="files_title">Saved files</string>
     <string name="open_design">Open</string>
     <string name="copy_title">Save a copy</string>
-    <string name="copy_failed">Copy failed. The original is still in PocketCAD.</string>
+    <string name="copy_failed">Could not verify the copy. The original is still in PocketCAD.</string>
+    <string name="saved_local">Saved in PocketCAD\n%1$s · %2$s</string>
+    <string name="copy_downloads">Save a copy in Downloads › PocketCAD</string>
+    <string name="copy_folder">Save a copy in another folder…</string>
+    <string name="done">Done</string>
+    <string name="download_ok">Saved in Downloads › PocketCAD\n%1$s</string>
+    <string name="local_unverified">Cannot confirm the save. Check Saved files before closing the design.</string>
     <string name="copy_ok">Copy saved</string>
     <string name="save_name">Save as</string>
     <string name="save_action">Save</string>

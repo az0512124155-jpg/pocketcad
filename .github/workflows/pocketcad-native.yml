@@ -132,7 +132,7 @@ jobs:
           retention-days: 14
 
   tablet-smoke:
-    name: Android 15 tablet and phone
+    name: Android 15 tablet and phone (${{ matrix.scenario }})
     needs: native-apk
     if: >-
       always() && !cancelled() && github.ref == 'refs/heads/tablet-v6' && !inputs.tester_tools &&
@@ -142,6 +142,10 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [files, views]
     steps:
       - uses: actions/checkout@v4
       # A screen-test-only revision can reuse a signed build with the same app
@@ -193,14 +197,14 @@ jobs:
           emulator -avd tablet -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader \
             -skin 2560x1600 -dpi-device 320 -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true' EXIT
-          if ! python3 -u android-native/tests/tablet_smoke.py apk/app-debug.apk; then
+          if ! python3 -u android-native/tests/tablet_smoke.py apk/app-debug.apk "${{ matrix.scenario }}"; then
             tail -60 "$RUNNER_TEMP/emulator.log"
             exit 1
           fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: PocketCAD-tablet-screen-checks
+          name: PocketCAD-tablet-screen-checks-${{ matrix.scenario }}
           path: tablet-checks/
           if-no-files-found: warn
           retention-days: 14

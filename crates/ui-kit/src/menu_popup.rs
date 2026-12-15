@@ -148,7 +148,7 @@ fn height(items: &[Item]) -> f32 {
 /// The height of an action row: a large row ([`super::ItemDetail`]) or a compact one.
 fn row_height(item: &Item) -> f32 {
     let t = Tokens::get();
-    item.detail.as_ref().map_or(t.control_height + t.space_2, |detail| super::ItemDetail::row_height(detail.lines.len()))
+    item.detail.as_ref().map_or(super::action_size(t.control_height + t.space_2), |detail| super::ItemDetail::row_height(detail.lines.len()))
 }
 fn width(ctx: &Context, items: &[Item], screen: Rect) -> f32 {
     let t = Tokens::get();
@@ -172,7 +172,7 @@ fn width(ctx: &Context, items: &[Item], screen: Rect) -> f32 {
                     + t.space_24
                     + if item.children.is_empty() && !item.lazy_children { 0.0 } else { t.space_16 }
                     + if item.checked.is_some() && !item.icon.is_empty() { t.space_24 } else { 0.0 }
-                    + if item.secondary.is_some() { t.control_height } else { 0.0 }
+                    + if item.secondary.is_some() { super::action_size(t.control_height) } else { 0.0 }
                     + if item.number.is_some() { t.control_height * 3.0 } else { 0.0 }
                     + t.space_16 * item.indent.min(16) as f32
             })
@@ -256,7 +256,7 @@ fn draw_level(
         let mut row = MenuItem::from_item(item, (keyboard && cursor == Some(index)) || (open == Some(index) && !leaving));
         row.publish_handle = false;
         row.suppress_pointer_hot = true;
-        let secondary_width = if item.secondary.is_some() { t.control_height } else { 0.0 };
+        let secondary_width = if item.secondary.is_some() { super::action_size(t.control_height) } else { 0.0 };
         let number_width = if item.number.is_some() { t.control_height * 3.0 } else { 0.0 };
         let extra = secondary_width + number_width;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_height(item)), Sense::hover());
@@ -1084,12 +1084,19 @@ impl Menu {
         let lists = levels(items, &path);
         let margin = Self::frame().total_margin().sum();
         let root_width = width(ctx, items, screen);
-        let root_height = height(items).min((screen.height() - Tokens::get().space_8).max(1.0));
+        let t = Tokens::get();
+        let full = height(items);
+        let minimum = full.min(super::action_size(t.control_height + t.space_2) + margin.y);
+        let root_height = full.min((screen.height() - t.space_8).max(minimum).max(1.0));
         let (at, root_bottom) = match anchor {
             MenuAnchor::Point(point) => {
                 let bottom = (screen.bottom() - Tokens::get().space_4).max(screen.top());
                 let usable = Rect::from_min_max(screen.min, pos2(screen.right(), bottom));
-                (place(point, Vec2::ZERO, vec2(root_width + margin.x, root_height), usable), bottom)
+                let mut at = place(point, Vec2::ZERO, vec2(root_width + margin.x, root_height), usable);
+                // A press within the bottom margin can otherwise take that
+                // margin out of the last row's interactive area.
+                at.y = at.y.min((bottom - minimum).max(screen.top()));
+                (at, bottom)
             }
             MenuAnchor::Rect(rect) => {
                 let below_top = rect.bottom().clamp(screen.top(), screen.bottom());
@@ -1097,9 +1104,7 @@ impl Menu {
                 let below_bottom = (screen.bottom() - Tokens::get().space_4).max(below_top);
                 let below = (below_bottom - below_top).max(0.0);
                 let above = (above_bottom - screen.top()).max(0.0);
-                let full = height(items);
                 let open_below = full <= below || (full > above && below >= above);
-                let minimum = full.min(Tokens::get().control_height + Tokens::get().space_2 + margin.y);
                 let (y, bottom) = if below.max(above) < minimum {
                     // An exceptionally small host may have no side that fits one action.
                     // Use its whole capacity so the selected row remains hittable.
@@ -1125,18 +1130,33 @@ impl Menu {
         let mut seen = Vec::new();
         state.visible_rects.clear();
         let mut previous_anchor = None;
+        let mut parent_menu: Option<Rect> = None;
         let mut leftward = false;
         let mut editing = false;
         for (depth, rows) in lists.iter().enumerate() {
             let picked_before = output.picked.clone();
-            let content_width = width(ctx, rows, screen);
+            let mut content_width = width(ctx, rows, screen);
             let estimated = vec2(content_width + margin.x, height(rows).min(screen.height()));
-            let position = if depth == 0 {
+            let mut position = if depth == 0 {
                 at
             } else {
                 let Some(rect) = previous_anchor else { break };
                 Self::flyout_at(screen, rect, estimated, leftward)
             };
+            // A narrow touch window may have no free side for a submenu.
+            // Cover the parent column cleanly so labels from two levels never
+            // run into each other. Side-by-side menus keep their usual glass.
+            let mut menu_frame = Self::frame();
+            if crate::ribbon::TOUCH
+                && let Some(parent) = parent_menu
+                && parent.intersect(Rect::from_min_size(position, estimated)).is_positive()
+            {
+                content_width = content_width.max(parent.width() - margin.x).min((screen.width() - margin.x).max(1.0));
+                let outer_width = content_width + margin.x;
+                let left = parent.center().x - outer_width * 0.5;
+                position.x = left.clamp(screen.left(), (screen.right() - outer_width).max(screen.left()));
+                menu_frame.fill = menu_frame.fill.to_opaque();
+            }
             let area_id = key.with(("level", depth));
             let cursor = state.cursor.get(depth).copied().flatten();
             let mut body = |ui: &mut egui::Ui| {
@@ -1188,7 +1208,7 @@ impl Menu {
                     .interactable(interactive)
                     .show(ctx, |ui| {
                         ui.set_width(content_width + margin.x);
-                        Self::show_frame(ui, Self::frame(), body).inner
+                        Self::show_frame(ui, menu_frame, body).inner
                     })
             };
             if !response.inner.sizing {
@@ -1206,6 +1226,7 @@ impl Menu {
             }
             output.inside |= response.response.contains_pointer() || pointer.is_some_and(|point| response.response.rect.contains(point));
             previous_anchor = response.inner.anchor;
+            parent_menu = Some(response.response.rect);
             // On a narrow viewport the new flyout can cover its own opener.
             // Finishing the opener click must not activate the child underneath.
             if released && state.pointer_gate.is_some_and(|(level, anchor)| depth >= level && pointer.is_some_and(|point| anchor.contains(point))) {

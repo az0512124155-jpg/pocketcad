@@ -2,6 +2,8 @@ package app.pocketcad.nativeapp;
 
 import java.io.*;
 import java.nio.file.*;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 final class DesignFiles {
@@ -26,11 +28,65 @@ final class DesignFiles {
         }
         if (stem.isEmpty() || stem.equals(".") || stem.equals("..")) return null;
         String file = clean(stem) + suffix;
-        return file.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 240 ? file : null;
+        // The atomic writer also needs a dot, version suffix, PID and timestamp
+        // beside the target. Leave space for them and a collision number.
+        return file.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 215 ? file : null;
     }
 
     static boolean canOpen(String name) {
         return name.toLowerCase(Locale.ROOT).matches(".*[.](sc|scprt|scasm|scdwg|solidcraft|json)");
+    }
+
+    /** Only a finished local document can be the source of an Android copy.
+     * Read from the two app save roots and the per-import directories only. */
+    static boolean isDesign(File source, File external, File internal, File imports) throws IOException {
+        if (source == null || source.getParentFile() == null || !canOpen(source.getName()) || source.isHidden()
+                || !Files.isRegularFile(source.toPath(), LinkOption.NOFOLLOW_LINKS) || source.length() <= 0) return false;
+        File parent = source.getCanonicalFile().getParentFile();
+        if (parent == null || !parent.equals(source.getParentFile().getCanonicalFile())) return false;
+        if ((external != null && parent.equals(external.getCanonicalFile())) || parent.equals(internal.getCanonicalFile())) return true;
+        return parent.getName().startsWith("open-") && imports.getCanonicalFile().equals(parent.getParentFile());
+    }
+
+    interface Destination {
+        OutputStream write() throws IOException;
+        InputStream read() throws IOException;
+    }
+
+    private static byte[] transfer(InputStream in, OutputStream out) throws IOException {
+        if (in == null) throw new IOException("The document provider did not supply a stream");
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException error) { throw new IOException(error); }
+        byte[] block = new byte[65536];
+        int count;
+        long bytes = 0;
+        while ((count = in.read(block)) != -1) {
+            if (count == 0) throw new IOException("Stalled document stream");
+            if (out != null) out.write(block, 0, count);
+            digest.update(block, 0, count);
+            bytes += count;
+        }
+        if (bytes == 0) throw new IOException("Empty document");
+        return digest.digest();
+    }
+
+    // Wait for close, then read from the provider again. Never report a
+    // successful copy for a truncated stream or a failed close.
+    static void copyVerified(File source, Destination dest) throws IOException {
+        if (!Files.isRegularFile(source.toPath(), LinkOption.NOFOLLOW_LINKS) || source.length() <= 0) {
+            throw new IOException("No completed file to copy");
+        }
+        byte[] original;
+        try (InputStream in = Files.newInputStream(source.toPath(), LinkOption.NOFOLLOW_LINKS);
+             OutputStream out = dest.write()) {
+            if (out == null) throw new IOException("No destination stream");
+            original = transfer(in, out);
+            out.flush();
+        }
+        try (InputStream in = dest.read()) {
+            if (!MessageDigest.isEqual(original, transfer(in, null))) throw new IOException("The saved copy is different");
+        }
     }
 
     static String clean(String raw) {

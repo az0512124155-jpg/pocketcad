@@ -66,6 +66,8 @@ struct Pocket {
     save_error: Rc<RefCell<Option<String>>>,
     /// The focused field for which the user has opened the soft keyboard.
     keyboard_field: Option<egui::Id>,
+    /// A Back press routed to a transient surface must keep its matching release.
+    dismissing: bool,
     /// The egui context, for the scale `repaint_on_window_event` reads touches at.
     ctx: egui::Context,
     /// The window's touches with their tool type, for the app's raw input stream.
@@ -84,6 +86,12 @@ impl Pocket {
         let save_app = picker_app.clone();
         let files_app = picker_app.clone();
         let files_ctx = cc.egui_ctx.clone();
+        let receipt = picker_app.clone();
+        services.design_saved = Some(Box::new(move |path| {
+            if launch_picker(&receipt, Picker::Written(path)).is_none() {
+                log::warn!("Could not offer a copy of the saved design");
+            }
+        }));
         services.saved_files = Some(Box::new(move || -> Option<FilePickerFuture> {
             launch_picker(&files_app, Picker::Saved)?;
             Some(Box::pin(PickFuture { app: files_app.clone(), ctx: files_ctx.clone() }))
@@ -149,7 +157,7 @@ impl Pocket {
         }
         // The empty design takes Units of new designs, as in the other apps.
         solidcraft_ui_egui::prefs::apply_new_design(&mut app);
-        Self { window, app, save_error, keyboard_field: None, ctx: cc.egui_ctx.clone(), pointers: touch::PointerReader::default() }
+        Self { window, app, save_error, keyboard_field: None, dismissing: false, ctx: cc.egui_ctx.clone(), pointers: touch::PointerReader::default() }
     }
 }
 
@@ -167,6 +175,7 @@ enum Picker<'a> {
     Open,
     Saved,
     Name(&'a str),
+    Written(&'a str),
 }
 
 /// Launch the requested Java file flow. None if the call failed.
@@ -181,6 +190,10 @@ fn launch_picker(app: &AndroidApp, picker: Picker<'_>) -> Option<()> {
             Picker::Name(name) => {
                 let label = env.new_string(name)?;
                 env.call_method(&activity, jni_str!("saveName"), jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&label)])?;
+            }
+            Picker::Written(path) => {
+                let file = env.new_string(path)?;
+                env.call_method(&activity, jni_str!("designSaved"), jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&file)])?;
             }
             Picker::Open | Picker::Saved => {
                 let method = if matches!(picker, Picker::Saved) { jni_str!("savedFiles") } else { jni_str!("pickFile") };
@@ -278,6 +291,12 @@ impl eframe::App for Pocket {
             raw.safe_area_insets = Some(insets);
         }
         touch::cancel_pointer(ctx, raw);
+        touch::overlay_back(raw, &mut self.dismissing, || {
+            self.app.ui.palette_open
+                || solidcraft_ui_egui::ui_kit::Menu::any_open(ctx)
+                || egui::Popup::is_any_open(ctx)
+                || ctx.memory(|memory| memory.top_modal_layer().is_some())
+        });
         self.app.raw_input_hook_with_input(ctx, raw, self.pointers.take());
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
