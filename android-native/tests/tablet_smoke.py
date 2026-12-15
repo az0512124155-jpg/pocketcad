@@ -258,8 +258,17 @@ def run(apk):
     shell("wm", "size", "2560x1600")
     print(adb("install", "--no-streaming", apk, timeout=180).decode())
     print(shell("am", "start", "-W", "-n", APP + "/app.pocketcad.nativeapp.PocketActivity"))
-    time.sleep(10)
+    for _ in range(75):
+        if b"PocketCAD content bounds:" in adb("logcat", "-d", "-s", "PocketCAD:I"):
+            break
+        time.sleep(2)
+    else:
+        raise RuntimeError("No usable native surface")
+    time.sleep(6)
     pid = shell("pidof", APP)
+    screen("00-editor", pid)
+    tap("bar:home")
+    time.sleep(3)
     screen("01-home", pid)
     tap("home:sample:0")
     time.sleep(6)
@@ -274,9 +283,6 @@ def run(apk):
     tap("axis_view:home")
     screen("05-home-view", pid)
     reset = canvas()
-    require_change(original, front, "Front face")
-    require_change(front, top, "Top arrow")
-    require_change(top, reset, "Home view")
 
 
     tap("ribbon:labels")
@@ -303,6 +309,9 @@ def run(apk):
     tap("android:id/button2")
     resize(pid, "12-home")
     check_save_as(pid)
+    require_change(original, front, "Front face")
+    require_change(front, top, "Top arrow")
+    require_change(top, reset, "Home view")
     if adb("logcat", "-b", "crash", "--pid", pid, "-d").strip():
         raise RuntimeError("A crash was logged during the scenario")
 
