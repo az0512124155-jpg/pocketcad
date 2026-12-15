@@ -57,9 +57,10 @@ def shell(*args):
 def tree():
     for _ in range(4):
         data = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+        start = data.find(b"<hierarchy")
         end = data.find(b"</hierarchy>")
-        if end >= 0:
-            root = ElementTree.fromstring(data[:end + len(b"</hierarchy>")])
+        if 0 <= start < end:
+            root = ElementTree.fromstring(data[start:end + len(b"</hierarchy>")])
             nodes = [n for n in root.iter("node") if n.get("package") == APP]
             if nodes:
                 return nodes
@@ -85,6 +86,8 @@ def tap(name):
         def matches_label(node):
             if name.endswith(".sc"):
                 return node.get("text", "").splitlines()[:1] == [name]
+            if name.startswith("text:"):
+                return node.get("text", "") == name[5:]
             return node.get("resource-id") == name
 
         matches = [n for n in nodes if matches_label(n) and n.get("enabled") == "true"]
@@ -193,6 +196,54 @@ def compare_design(source, result):
     print("Checked", new["units"], len(features(new)), "features and", len(parameters(new)), "parameters")
 
 
+def wait_for_screen(pid):
+    for _ in range(75):
+        if b"PocketCAD content bounds:" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
+            time.sleep(6)
+            return
+        time.sleep(2)
+    raise RuntimeError("No usable native surface")
+
+
+def confirm_download(pid, filename, original):
+    action = "Save a copy in Downloads › PocketCAD"
+    if not any(node.get("text") == action for node in tree()):
+        raise RuntimeError("The post-save copy action did not appear")
+    tap("text:" + action)
+    target = "/sdcard/Download/PocketCAD/" + filename
+    expected = hashlib.sha256(original).hexdigest()
+    for _ in range(25):
+        if shell("sha256sum " + shlex.quote(target) + " 2>/dev/null || echo pending").startswith(expected):
+            print("Verified public download", filename, len(original), "bytes")
+            screen("20-download", pid)
+            return target, expected
+        time.sleep(1)
+    raise RuntimeError("Cannot find a matching copy under Downloads/PocketCAD")
+
+
+def restart_and_reopen(pid, title, document, download):
+    # Only the disposable emulator created and checked in run() reaches here.
+    shell("am", "force-stop", APP)
+    shell("am", "start", "-W", "-n", APP + "/app.pocketcad.nativeapp.PocketActivity")
+    new_pid = shell("pidof", APP)
+    if not new_pid or new_pid == pid:
+        raise RuntimeError("The test activity did not restart")
+    wait_for_screen(new_pid)
+    screen("21-restart", new_pid)
+    tap("bar:home")
+    tap("home:saved_files")
+    screen("22-reopened-files", new_pid)
+    tap(title)
+    tap("android:id/button1")
+    time.sleep(6)
+    screen("23-reopened-design", new_pid)
+    require_change(document, canvas(), "Saved design after restart", False)
+    path, expected = download
+    if not shell("sha256sum " + shlex.quote(path)).startswith(expected):
+        raise RuntimeError("Public copy changed during restart")
+    return new_pid
+
+
 def check_save_as(pid):
     # Use only the checked-in fixture in the clean preview created by run().
     dest = "/sdcard/Android/data/" + APP + "/files/PocketCAD/"
@@ -205,7 +256,7 @@ def check_save_as(pid):
     sample.write_bytes(source)
     shell("mkdir -p " + shlex.quote(dest))
     for name in (title, clone):
-        if shell("test -e " + shlex.quote(dest + name) + " && echo exists"):
+        if shell("test -e " + shlex.quote(dest + name) + " && echo exists || echo free") != "free":
             raise RuntimeError("A test file already exists")
     adb("push", str(sample), dest + title)
     sample.unlink()
@@ -215,6 +266,7 @@ def check_save_as(pid):
     tap("android:id/button1")
     time.sleep(6)
     screen("16-hebrew-title", pid)
+    reference = canvas()
     tap("bar:home")
     screen("17-hebrew-recent", pid)
     tap("home:save_as")
@@ -233,13 +285,15 @@ def check_save_as(pid):
         raise RuntimeError("Cannot name the QA copy")
     tap("android:id/button1")
     for _ in range(25):
-        if shell("test -s " + shlex.quote(dest + clone) + " && echo ready"):
+        if shell("test -s " + shlex.quote(dest + clone) + " && echo ready || echo pending") == "ready":
             break
         time.sleep(1)
     screen("19-copy", pid)
     if not shell("sha256sum " + shlex.quote(dest + title)).startswith(hashlib.sha256(source).hexdigest()):
         raise RuntimeError("Save As changed the source")
-    compare_design(source, adb("exec-out", "cat " + shlex.quote(dest + clone)))
+    copied = adb("exec-out", "cat " + shlex.quote(dest + clone))
+    compare_design(source, copied)
+    return restart_and_reopen(pid, clone, reference, (dest + clone,hashlib.sha256(copied).hexdigest()))
 
 
 def run(apk):
@@ -258,14 +312,8 @@ def run(apk):
     shell("wm", "size", "2560x1600")
     print(adb("install", "--no-streaming", apk, timeout=180).decode())
     print(shell("am", "start", "-W", "-n", APP + "/app.pocketcad.nativeapp.PocketActivity"))
-    for _ in range(75):
-        if b"PocketCAD content bounds:" in adb("logcat", "-d", "-s", "PocketCAD:I"):
-            break
-        time.sleep(2)
-    else:
-        raise RuntimeError("No usable native surface")
-    time.sleep(6)
     pid = shell("pidof", APP)
+    wait_for_screen(pid)
     screen("00-editor", pid)
     tap("bar:home")
     time.sleep(3)
@@ -293,11 +341,14 @@ def run(apk):
     tap("ribbon:labels")
     resize(pid, "07-editor")
     tap("bar:action:0")
+    time.sleep(3)
     screen("08-save", pid)
     if not any(n.get("class") == "android.widget.EditText" for n in tree()):
         raise RuntimeError("Save name editor missing")
     tap("android:id/button1")
     time.sleep(3)
+    screen("08a-saved", pid)
+
     tap("bar:home")
     screen("09-recent", pid)
     tap("home:layout")
@@ -308,12 +359,13 @@ def run(apk):
         raise RuntimeError("The saved design did not appear")
     tap("android:id/button2")
     resize(pid, "12-home")
-    check_save_as(pid)
+    reopened_pid = check_save_as(pid)
     require_change(original, front, "Front face")
     require_change(front, top, "Top arrow")
     require_change(top, reset, "Home view")
-    if adb("logcat", "-b", "crash", "--pid", pid, "-d").strip():
-        raise RuntimeError("A crash was logged during the scenario")
+    for active in (pid, reopened_pid):
+        if adb("logcat", "-b", "crash", "--pid", active, "-d").strip():
+            raise RuntimeError("A crash was logged during the scenario")
 
 
 if __name__ == "__main__":
