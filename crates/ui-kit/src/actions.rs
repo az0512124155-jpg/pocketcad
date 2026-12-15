@@ -334,7 +334,15 @@ fn footer_labels<'a>(ok: &'a str, cancel: &'a str, apply: Option<&'a str>) -> im
 }
 
 fn action_button_space(primary: bool, tokens: &Tokens) -> (f32, f32) {
-    if primary { (tokens.space_16, tokens.space_24 * 3.0) } else { (tokens.space_12, 0.0) }
+    if primary {
+        (tokens.space_16, tokens.space_24 * 3.0)
+    } else {
+        (tokens.space_12, if crate::ribbon::TOUCH { crate::ribbon::TOUCH_TARGET } else { 0.0 })
+    }
+}
+
+fn footer_button_height(t: &Tokens) -> f32 {
+    if crate::ribbon::TOUCH { t.form_button_height.max(crate::ribbon::TOUCH_TARGET) } else { t.form_button_height }
 }
 
 /// The height of a stacked footer when the translated labels do not fit in one row.
@@ -363,7 +371,7 @@ pub(super) fn stacked_footer_height(ui: &Ui, ok: &str, cancel: &str, apply: Opti
             let (padding, _) = action_button_space(action == Action::Ok, &t);
             let wrap_at = width - padding.min(width / 8.0).floor() * 2.0;
             let size = ui.painter().layout(solidcraft_ui_text::tr_label(label).to_owned(), font(action), t.form_ink, wrap_at).size();
-            size.y.ceil().max(t.form_button_height).max(ui.spacing().interact_size.y)
+            size.y.ceil().max(footer_button_height(&t)).max(ui.spacing().interact_size.y)
         })
         .sum::<f32>();
     Some(t.form_footer_height - t.form_button_height + buttons + gaps)
@@ -412,10 +420,17 @@ pub(super) fn draw_footer(
     solidcraft_ui_registry::publish_count("dialog:ok:enabled", f64::from(ok_enabled && ui.is_enabled()));
     let stacked = stacked_height.is_some();
     let inset = if stacked { t.space_12.min(band.width() / 2.0) } else { t.space_12 };
-    let inner = band.shrink2(vec2(inset, t.space_10));
+    // Keep the space reserved for the footer unchanged. On touch, give the
+    // controls the space otherwise used for padding above and below them.
+    let button_height = footer_button_height(&t);
+    let pad_y = if stacked { t.space_10 } else { t.space_10.min(((height - button_height) / 2.0).max(0.0)) };
+    let inner = band.shrink2(vec2(inset, pad_y));
     solidcraft_ui_registry::publish_rect("dialog:footer:actions", inner);
     let mut action = if ui.is_enabled() { keyboard(ui.ctx(), ok_enabled) } else { Action::None };
-    let look = ActionLook::new(ok_enabled, !nothing_to_apply, selected, danger);
+    let mut look = ActionLook::new(ok_enabled, !nothing_to_apply, selected, danger);
+    // A third confirmation choice (such as Don't Save) works even if OK
+    // is disabled. This remains true when touch stacks all three choices.
+    look.apply_independent = confirm;
     if apply_label.is_some() {
         let live = if confirm { !nothing_to_apply } else { look.live(Action::Apply) };
         solidcraft_ui_registry::publish_count("dialog:apply:enabled", f64::from(live && ui.is_enabled()));
@@ -428,13 +443,13 @@ pub(super) fn draw_footer(
             if stacked {
                 ui.spacing_mut().item_spacing.y = t.space_6;
             }
-            for (label, kind) in footer_labels(ok_label, cancel_label, apply_label.filter(|_| !confirm && !secondary_left)) {
+            for (label, kind) in footer_labels(ok_label, cancel_label, apply_label.filter(|_| stacked || (!confirm && !secondary_left))) {
                 let (mut padding, mut min_width) = action_button_space(look.primary(kind), &t);
                 if stacked {
                     padding = padding.min(inner.width() / 8.0).floor();
                     min_width = min_width.min(inner.width());
                 }
-                let response = action_button(ui, label, kind, &look, padding, min_width, stacked);
+                let response = action_button(ui, label, kind, &look, padding, vec2(min_width, button_height), stacked);
                 actions_left = actions_left.min(response.rect.left());
                 if response.clicked() {
                     action = kind;
@@ -446,7 +461,7 @@ pub(super) fn draw_footer(
     let left_rect =
         egui::Rect::from_min_max(egui::pos2(inner.left(), band.top()), egui::pos2((actions_left - t.space_8).max(inner.left()), band.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        if let Some(label) = apply_label.filter(|_| confirm || secondary_left) {
+        if let Some(label) = apply_label.filter(|_| !stacked && (confirm || secondary_left)) {
             let marked = selected == Some(Action::Apply);
             let tone = if !secondary_left {
                 ButtonTone::Ghost
@@ -460,7 +475,7 @@ pub(super) fn draw_footer(
                 let mut button = styled_button(ui, solidcraft_ui_text::tr_label(label).into(), tone)
                     .frame(secondary_left)
                     .selected(marked)
-                    .min_size(vec2(0.0, t.form_button_height));
+                    .min_size(vec2(0.0, button_height));
                 if secondary_left {
                     ui.spacing_mut().button_padding = vec2(t.space_12, 0.0);
                     button = button.corner_radius(t.control_radius);
@@ -492,20 +507,21 @@ pub(super) fn draw_footer(
 struct ActionLook {
     ok_enabled: bool,
     apply_enabled: bool,
+    apply_independent: bool,
     selected: Option<Action>,
     danger: bool,
 }
 
 impl ActionLook {
     fn new(ok_enabled: bool, apply_enabled: bool, selected: Option<Action>, danger: bool) -> Self {
-        Self { ok_enabled, apply_enabled, selected, danger }
+        Self { ok_enabled, apply_enabled, apply_independent: false, selected, danger }
     }
 
     /// Cancel always works; OK and Apply need valid inputs, and Apply also something to apply.
     fn live(&self, kind: Action) -> bool {
         match kind {
             Action::Cancel => true,
-            Action::Apply => self.ok_enabled && self.apply_enabled,
+            Action::Apply => (self.ok_enabled || self.apply_independent) && self.apply_enabled,
             Action::Ok | Action::None => self.ok_enabled,
         }
     }
@@ -516,9 +532,9 @@ impl ActionLook {
     }
 }
 
-/// One OK, Apply or Cancel button, `padding` at its sides and at least `min_width` wide, with its
+/// One OK, Apply or Cancel button, `padding` at its sides and at least `min_size`, with its
 /// scenario handles (`dialog:ok`, `dialog:apply`, `dialog:cancel` and `dialog:<label>`).
-fn action_button(ui: &mut Ui, label: &str, kind: Action, look: &ActionLook, padding: f32, min_width: f32, wrap: bool) -> Response {
+fn action_button(ui: &mut Ui, label: &str, kind: Action, look: &ActionLook, padding: f32, min_size: egui::Vec2, wrap: bool) -> Response {
     let t = Tokens::get();
     let ok_enabled = look.ok_enabled;
     let marked = look.selected == Some(kind);
@@ -528,6 +544,8 @@ fn action_button(ui: &mut Ui, label: &str, kind: Action, look: &ActionLook, padd
     let text = RichText::new(solidcraft_ui_text::tr_label(label)).size(t.font_label);
     let tone = if primary && ok_enabled {
         if look.danger { ButtonTone::Danger } else { ButtonTone::Primary }
+    } else if crate::ribbon::TOUCH && kind == Action::Ok && look.danger && ok_enabled {
+        ButtonTone::DangerOutlined
     } else if marked {
         ButtonTone::Selected
     } else {
@@ -536,7 +554,7 @@ fn action_button(ui: &mut Ui, label: &str, kind: Action, look: &ActionLook, padd
     // Style after add_enabled sets the state, preserving the native button's ID and layout.
     let response = ui.add_enabled(live, |ui: &mut Ui| {
         let text = if primary && ok_enabled { text.bold_face() } else { text };
-        let mut button = form_action_widget(ui, text, tone, marked && !primary, vec2(min_width, t.form_button_height));
+        let mut button = form_action_widget(ui, text, tone, marked && !primary, min_size);
         if wrap {
             button = button.wrap_mode(egui::TextWrapMode::Wrap);
         }
@@ -636,7 +654,7 @@ impl<'a> HeaderActions<'a> {
                 .id_salt(("header_action", *kind as u8))
                 .max_rect(*rect)
                 .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight));
-            let response = ui.scope_builder(builder, |ui| action_button(ui, label, *kind, &look, padding, 0.0, false)).inner;
+            let response = ui.scope_builder(builder, |ui| action_button(ui, label, *kind, &look, padding, vec2(0.0, rect.height()), false)).inner;
             if response.clicked() {
                 action = *kind;
             }

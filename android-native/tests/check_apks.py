@@ -12,12 +12,25 @@ import zipfile
 ARCHES = {"arm64-v8a": 183, "x86_64": 62}
 
 
+def certificate_digest(report):
+    # Build Tools 36 uses "Signer #1", 37 uses "V2 Signer:". One key may
+    # appear for more than one signature scheme. Exclude public-key digests.
+    fingerprints = {
+        digest.lower()
+        for digest in re.findall(
+            r"^(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest: ([a-fA-F0-9]{64})\r?$",
+            report, re.M,
+        )
+    }
+    if not re.search(r"^Number of signers: 1\r?$", report, re.M) or len(fingerprints) != 1:
+        raise ValueError("Expected one verified APK signer and one unique certificate")
+    return fingerprints.pop()
+
+
 def check(path, expected, build_tools):
     signer = build_tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
-    report = subprocess.check_output([signer, "verify", "--print-certs", path], text=True)
-    certificates = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$", report, re.M)
-    if len(certificates) != 1:
-        raise ValueError(f"Expected one APK signer for {path}")
+    report = subprocess.check_output([signer, "verify", "--verbose", "--print-certs", path], text=True)
+    certificate = certificate_digest(report)
     aapt = build_tools / ("aapt.exe" if os.name == "nt" else "aapt")
     package = subprocess.check_output([aapt, "dump", "badging", path], text=True, encoding="utf-8").splitlines()[0]
     if not package.startswith("package: name=") or "versionCode=" not in package or "versionName=" not in package:
@@ -38,7 +51,7 @@ def check(path, expected, build_tools):
                     digest.update(block)
                 libraries[abi] = digest.hexdigest()
     print(f"{path.name}  {path.stat().st_size:,} bytes  {', '.join(expected)}")
-    return package, certificates[0], libraries
+    return package, certificate, libraries
 
 
 def main(folder):

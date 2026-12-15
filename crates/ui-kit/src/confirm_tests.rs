@@ -3,6 +3,51 @@ use crate::*;
 
 use egui::Ui;
 
+#[test]
+fn select_cancel_keeps_enter_safe_and_all_choices_reachable() {
+    let ctx = context();
+    for width in [200.0, 320.0, 390.0, 768.0] {
+        if !crate::ribbon::TOUCH && width < 390.0 {
+            continue;
+        }
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 560.0));
+        for step in 0..5 {
+            let events = match step {
+                2 => key(egui::Key::Enter),
+                3 | 4 => pointer(solidcraft_ui_registry::handle_at("dialog:ok").unwrap(), step == 3),
+                _ => Vec::new(),
+            };
+            let mut answer = Action::None;
+            raw_frame(&ctx, egui::RawInput { screen_rect: Some(bounds), events, ..Default::default() }, |ui| {
+                answer = Confirm::new(ui.scope_id().with("discard_one"), "delete", "Discard 1 autosave?")
+                    .tone(Tone::Danger)
+                    .actions("Discard", "Cancel", None)
+                    .selected(Action::Cancel)
+                    .content(ui, true, |ui| {
+                        text(ui, "Plate 02", Text::Report("name", false));
+                    })
+                    .1;
+            });
+            let targets = ["dialog:cancel", "dialog:ok", "dialog:close"].map(|id| solidcraft_ui_registry::rect_of(id).unwrap());
+            for (index, rect) in targets.iter().enumerate() {
+                assert!(bounds.expand(0.5).contains_rect(*rect), "{width} {targets:?}");
+                assert!(targets[..index].iter().all(|other| !other.intersects(*rect)));
+                if crate::ribbon::TOUCH {
+                    assert!(rect.width().min(rect.height()) >= crate::ribbon::TOUCH_TARGET - 0.5);
+                }
+            }
+            assert_eq!(
+                answer,
+                match step {
+                    2 => Action::Cancel,
+                    4 => Action::Ok,
+                    _ => Action::None,
+                }
+            );
+        }
+    }
+}
+
 /// A pressed letter as the platform delivers it: `Event::Text` carries the typed glyph, which is
 /// what makes the accelerator layout-independent (#9841).
 fn letter(ch: &str) -> Vec<egui::Event> {

@@ -383,9 +383,14 @@ pub fn ago_between(now: u64, secs: u64) -> String {
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if app.recoverable.is_empty() {
         app.recovery_discard_all = false;
+        app.recovery_discard_one = None;
         return;
     }
     // Asked from this window or from File view's recovery banner.
+    if let Some(entry) = app.recovery_discard_one.take() {
+        confirm_discard_one(app, ctx, entry);
+        return;
+    }
     if app.recovery_discard_all {
         confirm_discard_all(app, ctx);
         return;
@@ -410,6 +415,29 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     );
                     for (index, e) in app.recoverable.iter().take(20).enumerate() {
                         ui_kit::divider(ui, &format!("entry:{index}"));
+                        let detail = entry_detail(e);
+                        if crate::prefs::TABLET_DEFAULTS {
+                            let key = format!("recovery:{index}");
+                            let (recover, discard) = ui_kit::FileView::recovery_review(
+                                ui,
+                                &key,
+                                &e.name,
+                                &detail,
+                                solidcraft_ui_text::tr_label("Recover"),
+                                solidcraft_ui_text::tr_label("Discard"),
+                            );
+                            crate::scenario::publish_target(&format!("{key}:recover"), recover.rect);
+                            if recover.clicked() {
+                                act = Some((e.clone(), true));
+                            }
+                            if let Some(discard) = discard {
+                                crate::scenario::publish_target(&format!("{key}:discard"), discard.rect);
+                                if discard.clicked() {
+                                    act = Some((e.clone(), false));
+                                }
+                            }
+                            continue;
+                        }
                         ui_kit::label_actions(ui, &e.name, |ui| {
                             if ui_kit::button(ui, solidcraft_ui_text::tr_label("Recover"), ui_kit::Button::Normal).clicked() {
                                 act = Some((e.clone(), true));
@@ -418,13 +446,17 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                                 act = Some((e.clone(), false));
                             }
                         });
-                        let file = e.path.as_deref().map_or_else(|| tr!("recovery.never_saved"), crate::display_user_path);
-                        let detail = tr!("recovery.detail", file = file, features = &e.features.to_string(), when = &ago(e.saved_at));
                         ui_kit::text(ui, &detail, ui_kit::Text::Note(&format!("detail:{index}")));
                     }
                 },
                 // Away from Later: it asks first, then discards every listed autosave (#9299).
                 |ui| {
+                    if crate::prefs::TABLET_DEFAULTS {
+                        if app.recoverable.len() == 1 {
+                            return;
+                        }
+                        ui.spacing_mut().interact_size.y = 44.0;
+                    }
                     let response = ui_kit::button(ui, tr!("recovery.discard_all"), ui_kit::Button::Normal);
                     crate::scenario::publish_target("recovery:discard_all", response.rect);
                     discard_all = response.clicked();
@@ -436,7 +468,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     let later = closed || action != ui_kit::Action::None;
     if let Some((entry, recover)) = act {
-        apply(app, entry, recover);
+        choose(app, entry, recover);
     }
     if later {
         let _ = answer(app, "later", None);
@@ -471,6 +503,8 @@ pub fn answer(app: &mut SolveApp, action: &str, id: Option<&str>) -> Result<(), 
         return Err("no Recover unsaved design? prompt is open".into());
     }
     if action == "later" {
+        app.recovery_discard_one = None;
+        app.recovery_discard_all = false;
         app.recoverable.clear();
         return Ok(());
     }
@@ -546,17 +580,61 @@ pub fn browser_copies_window(ctx: &egui::Context, language: &str, copies: &[Brow
     act
 }
 
+fn entry_detail(entry: &Entry) -> String {
+    let file = entry.path.as_deref().map_or_else(|| tr!("recovery.never_saved"), crate::display_user_path);
+    tr!("recovery.detail", file = file, features = &entry.features.to_string(), when = &ago(entry.saved_at))
+}
+
+/// Only a deliberate touch on the confirmation may discard a copy. Keep the
+/// explicit command-channel answer independent of the presentation.
+pub(crate) fn choose(app: &mut SolveApp, entry: Entry, recover: bool) {
+    if crate::prefs::TABLET_DEFAULTS && !recover {
+        app.recovery_discard_one = Some(entry);
+    } else {
+        apply(app, entry, recover);
+    }
+}
+
+fn confirm_discard_one(app: &mut SolveApp, ctx: &egui::Context, entry: Entry) {
+    // A refresh may have replaced the offered copy while the question was open.
+    // A new save with the same name or id requires a fresh decision.
+    if !app.recoverable.contains(&entry) {
+        return;
+    }
+    let (closed, action) = ui_kit::Confirm::new(egui::Id::unique("sc_recover_discard_one"), "delete", tr!("recovery.discard_all_title_one"))
+        .tone(ui_kit::Tone::Danger)
+        .actions(solidcraft_ui_text::tr_label("Discard"), tr!("ui.cancel"), None)
+        .selected(ui_kit::Action::Cancel)
+        .show(ctx, true, |ui| {
+            let name = solidcraft_ui_text::bidi::visual(&entry.name);
+            let detail = entry_detail(&entry);
+            ui_kit::text(ui, &name, ui_kit::Text::Report("name", false));
+            ui_kit::text(ui, &solidcraft_ui_text::bidi::visual(&detail), ui_kit::Text::Note("detail"));
+            ui_kit::text(ui, tr!("recovery.discard_all_detail"), ui_kit::Text::Report("discard_one", false));
+        });
+    if !closed {
+        match action {
+            ui_kit::Action::Ok => apply(app, entry, false),
+            ui_kit::Action::None => app.recovery_discard_one = Some(entry),
+            _ => {}
+        }
+    }
+}
+
 /// Discard all asks first; Cancel (or the close button) goes back to the list unchanged.
 fn confirm_discard_all(app: &mut SolveApp, ctx: &egui::Context) {
     let count = app.recoverable.len();
     let title =
         if count == 1 { tr!("recovery.discard_all_title_one").to_string() } else { tr!("recovery.discard_all_title", count = &count.to_string()) };
-    let (closed, action) = ui_kit::Confirm::new(egui::Id::unique("sc_recover_discard_all"), "delete", &title)
-        .tone(ui_kit::Tone::Danger)
-        .actions(tr!("recovery.discard_all"), tr!("ui.cancel"), None)
-        .show(ctx, true, |ui| {
-            ui_kit::text(ui, tr!("recovery.discard_all_detail"), ui_kit::Text::Report("discard_all", false));
-        });
+    let question = ui_kit::Confirm::new(egui::Id::unique("sc_recover_discard_all"), "delete", &title).tone(ui_kit::Tone::Danger).actions(
+        tr!("recovery.discard_all"),
+        tr!("ui.cancel"),
+        None,
+    );
+    let question = if crate::prefs::TABLET_DEFAULTS { question.selected(ui_kit::Action::Cancel) } else { question };
+    let (closed, action) = question.show(ctx, true, |ui| {
+        ui_kit::text(ui, tr!("recovery.discard_all_detail"), ui_kit::Text::Report("discard_all", false));
+    });
     match action {
         ui_kit::Action::Ok => {
             app.recovery_discard_all = false;
@@ -588,9 +666,13 @@ pub(crate) fn apply(app: &mut SolveApp, entry: Entry, recover: bool) {
         // Rebuilt off the window thread like any other file; once it is in, it is
         // autosaved under this app's entry before the old entry goes.
         let kind = crate::file_load::Kind::Recover { id: entry.id.clone(), dir: dir_s };
-        let _ = crate::file_load::begin_request(app, crate::file_load::Request::new(&entry.name, kind));
-    } else {
-        let _ = app.run("doc.recovery_discard", json!({"id": entry.id, "dir": dir_s}));
+        if crate::file_load::begin_request(app, crate::file_load::Request::new(&entry.name, kind)).is_err()
+            && !app.recoverable.iter().any(|e| e.id == entry.id)
+        {
+            app.recoverable.insert(0, entry);
+        }
+    } else if app.run("doc.recovery_discard", json!({"id": entry.id, "dir": dir_s})).is_err() && crate::prefs::TABLET_DEFAULTS {
+        app.recoverable.push(entry);
     }
 }
 
@@ -1309,6 +1391,45 @@ mod tests {
         h.step(&json!({"widget": "Later"})).unwrap();
         h.frames(2);
         assert!(h.app.recoverable.is_empty(), "Later hides the card for this launch");
+    }
+
+    #[test]
+    fn a_single_discard_never_follows_an_index_or_replaces_a_newer_copy() {
+        let (mut crashed, dir) = app("one-choice", Duration::ZERO);
+        for i in 0..2 {
+            if i != 0 {
+                documents::new_tab(&mut crashed);
+            }
+            name(&mut crashed, &format!("Plate {i}"));
+            edit(&mut crashed);
+        }
+        tick_and_wait(&mut crashed);
+        drop(crashed);
+        let mut h = crate::scenario::Harness::new();
+        start(&mut h.app, &dir, Duration::from_secs(3600));
+        assert_eq!(h.app.recoverable.len(), 2);
+        let original = h.app.recoverable[0].clone();
+        let other = h.app.recoverable[1].clone();
+        h.app.recovery_discard_one = Some(original.clone());
+        h.frames(4);
+        h.step(&json!({"widget": "Cancel"})).unwrap();
+        h.frames(2);
+        assert!(h.app.recovery_discard_one.is_none());
+        assert_eq!(recovery::orphans(&dir).len(), 2);
+        h.app.recovery_discard_one = Some(original.clone());
+        h.app.recoverable[0].saved_at += 1;
+        h.frames(2);
+        assert!(h.app.recovery_discard_one.is_none(), "changed metadata cancelled the request");
+        assert_eq!(recovery::orphans(&dir).len(), 2);
+        h.app.recoverable = vec![other.clone(), original.clone()];
+        h.app.recovery_discard_one = Some(original);
+        h.frames(4);
+        h.step(&json!({"click": {"handle": "dialog:ok"}})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.recoverable, vec![other.clone()]);
+        drop(h);
+        assert_eq!(recovery::orphans(&dir), vec![other]);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// #9299: Discard all asks first; Cancel keeps every entry, confirming discards them all.

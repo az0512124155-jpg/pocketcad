@@ -1190,6 +1190,8 @@ pub struct SolveApp {
     pub reopen_guard_dir: Option<std::path::PathBuf>,
     /// Discard all was clicked in the recovery window: its confirmation is showing (#9299).
     pub recovery_discard_all: bool,
+    /// The exact autosave shown in the touch confirmation, independent of list order.
+    pub(crate) recovery_discard_one: Option<solidcraft_engine::recovery::Entry>,
     /// The selection's measurement in the view's corner (#7000).
     pub(crate) quick_measure: quick_measure::QuickMeasure,
     /// An STL or OBJ file waiting for the unit its coordinates are in (`mesh_units`).
@@ -1605,6 +1607,7 @@ impl SolveApp {
             recoverable: Vec::new(),
             reopen_guard_dir: None,
             recovery_discard_all: false,
+            recovery_discard_one: None,
             quick_measure: Default::default(),
             mesh_units: None,
             import_options: None,
@@ -6124,7 +6127,7 @@ impl SolveApp {
                 plugin_install::show(self, ui.ctx());
                 // A Workshop link can arrive while Home shows: its question shows there too.
                 workshop::show(self, ui.ctx());
-                // The recovery banner's Discard all asks here (File view lists the designs inline).
+                // A recovery confirmation can also originate in File view.
                 recovery_ui::show(self, ui.ctx());
                 // Entry dialogs from every plugin slot are available on Home too.
                 plugin_menu::show(self, ui.ctx());

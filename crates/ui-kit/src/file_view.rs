@@ -665,23 +665,35 @@ fn recovery_panel(
             .inner_margin(egui::Margin::symmetric(t.space_16 as i8, t.space_12 as i8)),
         |ui| {
             let width = dimension(ui.available_width());
+            let touch = crate::ribbon::TOUCH;
+            let action_height = if touch { t.file_action_height.max(t.space_24 * 2.0) } else { t.file_action_height };
             let button_width = |text: &str| {
-                ui.painter().layout_no_wrap(text.to_owned(), crate::type_face::semibold(t.font_heading), t.form_ink).size().x + t.space_14 * 2.0
+                let padded =
+                    ui.painter().layout_no_wrap(text.to_owned(), crate::type_face::semibold(t.font_heading), t.form_ink).size().x + t.space_14 * 2.0;
+                if touch { padded.max(action_height) } else { padded }
             };
             let recover_width = button_width(recover);
             let discard_width = discard.map_or(0.0, button_width);
-            let close_width = if close.is_some() { t.space_8 + t.file_action_height } else { 0.0 };
+            let close_width = if close.is_some() { t.space_8 + action_height } else { 0.0 };
             let buttons_width = recover_width + if discard.is_some() { t.space_8 + discard_width } else { 0.0 };
             let actions_width = buttons_width + close_width;
-            let icon_width = if banner { t.file_recovery_icon + t.space_14 } else { 0.0 };
+            let show_icon = banner && (!touch || width - close_width >= t.form_card_width);
+            let icon_width = if show_icon { t.file_recovery_icon + t.space_14 } else { 0.0 };
             let wrapped = width < icon_width + t.form_card_width + actions_width + t.space_14;
+            // Keep each choice legible and separated even in a narrow split
+            // window or a locale with long labels.
+            let stacked = touch && discard.is_some() && buttons_width > width;
+            let actions_height = if stacked { 2.0 * action_height + t.space_8 } else { action_height };
             // Wrapped, the buttons go under the text and the close (×) takes the top-right corner.
             let text_width = (width - icon_width - if wrapped { close_width } else { actions_width + t.space_14 }).max(0.0);
             let mut job = egui::text::LayoutJob::default();
+            let title = file_title(message.title);
+            let before = file_title(message.before_filename);
+            let filename = file_title(message.filename);
             for (text, font) in [
-                (message.title, crate::type_face::semibold(t.font_button)),
-                (message.before_filename, FontId::proportional(t.font_button)),
-                (message.filename, FontId::monospace(t.font_button)),
+                (title.as_ref(), crate::type_face::semibold(t.font_button)),
+                (before.as_ref(), FontId::proportional(t.font_button)),
+                (filename.as_ref(), FontId::monospace(t.font_button)),
                 (message.after_filename, FontId::proportional(t.font_button)),
             ] {
                 job.append(text, 0.0, egui::TextFormat::simple(font, t.form_ink));
@@ -689,11 +701,11 @@ fn recovery_panel(
             job.wrap.max_width = text_width;
             let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
             // The top row is as tall as a button whenever one sits in it (the row's buttons, or the ×).
-            let button_row = if wrapped && close.is_none() { 0.0 } else { t.file_action_height };
-            let top_height = galley.size().y.max(if banner { t.file_recovery_icon } else { 0.0 }).max(button_row);
-            let height = top_height + if wrapped { t.space_12 + t.file_action_height } else { 0.0 };
+            let button_row = if wrapped && close.is_none() { 0.0 } else { action_height };
+            let top_height = galley.size().y.max(if show_icon { t.file_recovery_icon } else { 0.0 }).max(button_row);
+            let height = top_height + if wrapped { t.space_12 + actions_height } else { 0.0 };
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            if banner {
+            if show_icon {
                 let well =
                     Rect::from_min_size(pos2(rect.left(), rect.top() + (top_height - t.file_recovery_icon) / 2.0), Vec2::splat(t.file_recovery_icon));
                 ui.painter().rect_filled(well, t.radius_lg, t.file_recovery_well);
@@ -701,12 +713,16 @@ fn recovery_panel(
             }
             let text_at = pos2(rect.left() + icon_width, rect.top() + (top_height - galley.size().y) / 2.0);
             ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).galley(text_at, galley, t.form_ink);
-            let action_top = if wrapped { rect.bottom() - t.file_action_height } else { rect.top() + (top_height - t.file_action_height) / 2.0 };
+            let action_top = if wrapped { rect.bottom() - actions_height } else { rect.top() + (top_height - action_height) / 2.0 };
             let action_left = if wrapped { rect.left() } else { rect.right() - actions_width };
             let scale = if wrapped { (width / buttons_width).min(1.0) } else { 1.0 };
-            let recover_rect = Rect::from_min_size(pos2(action_left, action_top), vec2(recover_width * scale, t.file_action_height));
-            let discard_rect =
-                Rect::from_min_size(pos2(recover_rect.right() + t.space_8 * scale, action_top), vec2(discard_width * scale, t.file_action_height));
+            let recover_rect =
+                Rect::from_min_size(pos2(action_left, action_top), vec2(if stacked { width } else { recover_width * scale }, action_height));
+            let discard_rect = if stacked {
+                recover_rect.translate(vec2(0.0, action_height + t.space_8))
+            } else {
+                Rect::from_min_size(pos2(recover_rect.right() + t.space_8 * scale, action_top), vec2(discard_width * scale, action_height))
+            };
             let a = super::actions::button_at(
                 ui,
                 &format!("{id}:recover"),
@@ -726,17 +742,59 @@ fn recovery_panel(
             // The close (×) is a square as tall as the buttons: at the end of their row, or in the
             // top-right corner when they wrap under the text.
             let close_min = if wrapped {
-                pos2(rect.right() - t.file_action_height, rect.top())
+                pos2(rect.right() - action_height, rect.top())
             } else {
                 let after = if discard.is_some() { discard_rect.right() } else { recover_rect.right() };
                 pos2(after + t.space_8, action_top)
             };
-            let close_rect = Rect::from_min_size(close_min, Vec2::splat(t.file_action_height));
+            let close_rect = Rect::from_min_size(close_min, Vec2::splat(action_height));
             let c = close.map(|label| ui.push_id(format!("{id}:close"), |ui| super::actions::icon_button_at(ui, close_rect, "close", label)).inner);
             (a, b, c)
         },
     )
     .inner
+}
+
+#[test]
+fn recovery_controls_keep_separate_touch_targets_after_wrapping() {
+    use crate::test_support::{context, pointer, raw_frame};
+    let ctx = context();
+    for width in [200.0, 240.0, 320.0, 390.0, 768.0, 1100.0] {
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 700.0));
+        for banner in [false, true] {
+            let mut rects = Vec::<Rect>::new();
+            let mut hits = Vec::new();
+            for step in 0..=if banner { 7 } else { 5 } {
+                let events = if step < 2 { Vec::new() } else { pointer(rects[(step - 2) / 2].center(), step % 2 == 0) };
+                raw_frame(&ctx, egui::RawInput { screen_rect: Some(bounds), events, ..Default::default() }, |ui| {
+                    let name = "Plate 0123456789 - sample part.sc";
+                    let primary = "Wiederherstellen";
+                    let discard = "Verwerfen";
+                    let (a, b, c) = if banner {
+                        let message = RecoveryMessage { title: "Recover", before_filename: " ", filename: name, after_filename: "?" };
+                        FileView::recovery_banner_closable(ui, "recover", message, primary, Some(discard), "Close")
+                    } else {
+                        let (a, b) = FileView::recovery_review(ui, "review", name, "3 features", primary, discard);
+                        (a, b, None)
+                    };
+                    rects.clear();
+                    for (index, response) in [Some(a), b, c].into_iter().flatten().enumerate() {
+                        let rect = response.rect;
+                        assert!(bounds.expand(0.5).contains_rect(rect), "width={width} {rect:?}");
+                        assert!(rects.iter().all(|other| !other.intersects(rect)), "{rects:?} {rect:?}");
+                        if crate::ribbon::TOUCH {
+                            assert!(rect.width() >= 47.5 && rect.height() >= 47.5, "{rect:?}");
+                        }
+                        rects.push(rect);
+                        if response.clicked() {
+                            hits.push(index);
+                        }
+                    }
+                });
+            }
+            assert_eq!(hits, if banner { vec![0, 1, 2] } else { vec![0, 1] });
+        }
+    }
 }
 
 /// Apply bidi ordering only while painting. Keep a Latin file extension together,

@@ -1,7 +1,7 @@
 //! Modal confirmations share the Panel/Window frame and the single kit footer.
 use super::{
     Action, Footer, Window,
-    actions::{first_letter_action, footer_with_left},
+    actions::{draw_footer, first_letter_action, stacked_footer_height},
     text::paint_text,
 };
 use egui::{Ui, vec2};
@@ -123,6 +123,9 @@ impl<'a> Confirm<'a> {
             // The host's preference gates the accelerator; off, the keystroke is left alone.
             let accel = if ui.is_enabled() && dialog_mnemonics() { first_letter_action(ui.ctx(), &self.accelerators(valid)) } else { Action::None };
             let mut closed = false;
+            let touch = crate::ribbon::TOUCH;
+            let stacked = if touch { stacked_footer_height(ui, self.ok, self.cancel, self.left, valid) } else { None };
+            let close_size = if touch { t.form_close_size.max(crate::ribbon::TOUCH_TARGET) } else { t.form_close_size };
             egui::Frame::NONE
                 .inner_margin(egui::Margin {
                     left: (t.space_16 + t.space_2) as i8,
@@ -133,45 +136,72 @@ impl<'a> Confirm<'a> {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(t.space_14, t.space_6);
                     ui.horizontal_top(|ui| {
-                        let diameter = t.control_height + t.space_8;
-                        let (disc, _) = ui.allocate_exact_size(vec2(diameter, diameter), egui::Sense::hover());
-                        let (fill, accent) = match self.tone {
-                            Tone::Warning => (t.warning.gamma_multiply(0.15), Some("construction")),
-                            Tone::Danger => (t.form_error_fill, Some("constraint")),
-                            Tone::Info => (t.accent_soft, None),
-                        };
-                        ui.painter().circle_filled(disc.center(), diameter / 2.0, fill);
-                        if matches!(self.tone, Tone::Danger) {
-                            crate::icons::paint_danger(ui.painter(), disc.shrink(t.space_8), self.icon, 1.0);
-                        } else {
-                            crate::icons::paint_accented(ui.painter(), disc.shrink(t.space_8), self.icon, accent, 1.0);
+                        if !touch || ui.available_width() >= t.form_card_width {
+                            let diameter = t.control_height + t.space_8;
+                            let (disc, _) = ui.allocate_exact_size(vec2(diameter, diameter), egui::Sense::hover());
+                            let (fill, accent) = match self.tone {
+                                Tone::Warning => (t.warning.gamma_multiply(0.15), Some("construction")),
+                                Tone::Danger => (t.form_error_fill, Some("constraint")),
+                                Tone::Info => (t.accent_soft, None),
+                            };
+                            ui.painter().circle_filled(disc.center(), diameter / 2.0, fill);
+                            if matches!(self.tone, Tone::Danger) {
+                                crate::icons::paint_danger(ui.painter(), disc.shrink(t.space_8), self.icon, 1.0);
+                            } else {
+                                crate::icons::paint_accented(ui.painter(), disc.shrink(t.space_8), self.icon, accent, 1.0);
+                            }
+                            solidcraft_ui_registry::publish_rect("confirm:disc", disc);
                         }
-                        solidcraft_ui_registry::publish_rect("confirm:disc", disc);
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width().max(0.0));
-                            let (heading, _) = ui.allocate_exact_size(vec2(ui.available_width().max(0.0), t.form_close_size), egui::Sense::hover());
+                            let font = crate::type_face::semibold(t.font_subtitle);
+                            let width = ui.available_width().max(0.0);
+                            let heading_text = touch.then(|| {
+                                ui.painter().layout(self.title.to_owned(), font.clone(), t.form_ink, (width - close_size - t.space_6).max(0.0))
+                            });
+                            let height = heading_text.as_ref().map_or(close_size, |galley| close_size.max(galley.size().y));
+                            let (heading, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
                             let close = egui::Rect::from_min_size(
-                                egui::pos2((heading.right() - t.form_close_size).max(heading.left()), heading.top()),
-                                vec2(t.form_close_size, t.form_close_size),
+                                egui::pos2((heading.right() - close_size).max(heading.left()), heading.top()),
+                                vec2(close_size, close_size),
                             );
                             let title = egui::Rect::from_min_max(heading.min, egui::pos2(close.left(), heading.bottom()));
-                            paint_text(ui, title, self.title, crate::type_face::semibold(t.font_subtitle), t.form_ink, false);
+                            if let Some(galley) = heading_text {
+                                let pos = title.min + vec2(0.0, (height - galley.size().y) * 0.5);
+                                ui.painter().with_clip_rect(title.intersect(ui.clip_rect())).galley(pos, galley, t.form_ink);
+                            } else {
+                                paint_text(ui, title, self.title, font, t.form_ink, false);
+                            }
                             ui.interact(title, ui.scope_id().with("title"), egui::Sense::hover())
                                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), self.title));
                             let response = super::icon_button_at(ui, close, "close", "ui.close");
                             closed = response.clicked();
                             solidcraft_ui_registry::publish_target("dialog:close", response.rect);
                             solidcraft_ui_registry::publish_rect("dialog:header", heading);
-                            message(ui);
-                            if let Some(detail) = self.detail {
-                                super::list_frame(ui, "confirm_detail", |ui| {
-                                    super::text(ui, detail, super::Text::MonoNote("confirm_detail"));
-                                });
+                            let body = |ui: &mut Ui| {
+                                message(ui);
+                                if let Some(detail) = self.detail {
+                                    super::list_frame(ui, "confirm_detail", |ui| {
+                                        super::text(ui, detail, super::Text::MonoNote("confirm_detail"));
+                                    });
+                                }
+                            };
+                            if touch {
+                                let footer = stacked.unwrap_or(t.form_footer_height) + t.space_4;
+                                let room = (ui.ctx().content_rect().height() - height - footer - t.space_24 * 2.0).max(t.space_24);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("confirm_message")
+                                    .auto_shrink([false, true])
+                                    .max_height(room)
+                                    .min_scrolled_height(t.space_24)
+                                    .show(ui, body);
+                            } else {
+                                body(ui);
                             }
                         });
                     });
                 });
-            let action = footer_with_left(
+            let action = draw_footer(
                 ui,
                 self.ok,
                 self.cancel,
@@ -184,6 +214,7 @@ impl<'a> Confirm<'a> {
                     secondary_left: self.secondary_left,
                     ..Default::default()
                 },
+                stacked,
                 |_| {},
             );
             let action = if action == Action::Cancel {

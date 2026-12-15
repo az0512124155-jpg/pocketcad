@@ -795,7 +795,9 @@ enum FileAction {
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     poll(app, ui.ctx());
     let file_menu_open = ui.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique("sc_file_menu"))).unwrap_or(false);
-    let interactive = !app.file_picker_busy() && !app.file_load_holds() && !file_menu_open;
+    // A recovery question owns input, including Escape and file shortcuts.
+    let interactive =
+        !app.file_picker_busy() && !app.file_load_holds() && !file_menu_open && !app.recovery_discard_all && app.recovery_discard_one.is_none();
     // Help windows draw before Home; remember their prior visibility so one Escape closes only the window.
     let had_help_window = ui.ctx().memory(|memory| {
         ["sc_about", "sc_crash_reports"]
@@ -815,8 +817,6 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
         // question up, and does not close the page behind it.
         && app.mesh_units.is_none()
         && app.import_options.is_none()
-        // The recovery banner's Discard all asks on this page too: Escape cancels that question.
-        && !app.recovery_discard_all
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         app.home.open = false;
@@ -1002,7 +1002,7 @@ fn start_body(app: &SolveApp, touch: bool) -> start_page::Start<'_, FileAction> 
             filename,
             after_filename: format!(" · {}", crate::recovery_ui::ago(entry.saved_at)).into(),
             recover: (app.tr_label("Recover").into(), if single { FileAction::Recovery(0, true) } else { FileAction::Section(Section::Recovery) }),
-            // One design is discarded at once; several ask first (#9299).
+            // Touch also asks before discarding an individual design.
             discard: Some(if single {
                 (app.tr_label("Discard").into(), FileAction::Recovery(0, false))
             } else {
@@ -1350,7 +1350,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, action: FileAction) {
         FileAction::About => crate::help::run(app, ctx, "about"),
         FileAction::Recovery(index, recover) => {
             if let Some(entry) = app.recoverable.get(index).cloned() {
-                crate::recovery_ui::apply(app, entry, recover);
+                crate::recovery_ui::choose(app, entry, recover);
             }
         }
         FileAction::DiscardAllRecovery => app.recovery_discard_all = true,
