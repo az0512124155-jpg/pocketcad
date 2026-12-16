@@ -332,6 +332,8 @@ def wait_for_screen(pid):
         if b"PocketCAD content bounds:" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
             time.sleep(12)
             return
+        if shell("pidof", APP, "||", "true") != pid:
+            raise RuntimeError("PocketCAD exited before drawing its first frame")
         time.sleep(2)
     raise RuntimeError("No usable native surface")
 
@@ -660,7 +662,8 @@ def run(apk, scenario):
         raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
-        if shell("getprop", "sys.boot_completed") == "1":
+        if (shell("getprop", "sys.boot_completed") == "1" and
+                shell("getprop", "init.svc.bootanim") != "running"):
             break
         time.sleep(2)
     else:
@@ -676,6 +679,15 @@ def run(apk, scenario):
     shell("wm", "density", "320")
     shell("wm", "size", "2560x1600")
     print(adb("install", "--no-streaming", apk, timeout=180).decode())
+    # The package manager can finish installing while the launcher still has
+    # the old display and Android is preparing the user's unlocked storage.
+    for _ in range(40):
+        focus = shell("dumpsys", "window", "|", "grep", "mCurrentFocus", "||", "true")
+        if (shell("getprop", "sys.user.0.ce_available") == "true" and
+                "launcher" in focus.lower()):
+            break
+        time.sleep(1)
+    print("Launch focus", focus)
     if scenario == "hebrew":
         shell("cmd", "locale", "set-app-locales", APP, "--locales", "he-IL")
         print(shell("cmd", "locale", "get-app-locales", APP))
@@ -939,6 +951,17 @@ if __name__ == "__main__":
         run(sys.argv[1], sys.argv[2])
     except Exception:
         (OUTPUT / "failed-screen.png").write_bytes(adb("exec-out", "screencap", "-p"))
+        # Clean, disposable images only. Keep the app's process and window
+        # lifecycle evidence even when the native logger never starts.
+        for name, args in [
+            ("lifecycle", ("logcat", "-d", "-s", "ActivityManager", "ActivityTaskManager", "WindowManager",
+                           "NativeActivity", "AndroidRuntime", "BufferQueueProducer", "libEGL", "vulkan", "libc")),
+            ("threads", ("shell", "ps", "-A", "-T", "-o", "PID,TID,STAT,WCHAN,NAME")),
+        ]:
+            try:
+                (OUTPUT / (name + ".log")).write_bytes(adb(*args, timeout=30))
+            except subprocess.SubprocessError as err:
+                print(name, err)
         raise
     finally:
         log = adb("logcat", "-d", "-s", "PocketCAD:I", "AndroidRuntime:E", "libc:F", timeout=30)

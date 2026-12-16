@@ -197,9 +197,9 @@ jobs:
           sudo chmod g+rw /dev/kvm
           adb start-server
           gpu=(-gpu swiftshader)
-          # The API 29 image can fall back to an ES 3.0 SwiftShader window
-          # that fails EGL allocation. Exercise its Vulkan path explicitly.
-          if [[ "$DEVICE_API" == 29 ]]; then gpu=(-gpu lavapipe -feature Vulkan); fi
+          # The API 29 image exposes a loader without a usable wgpu Vulkan
+          # adapter. Exercise the GLES fallback without Vulkan emulation.
+          if [[ "$DEVICE_API" == 29 ]]; then gpu=(-gpu swiftshader -feature -Vulkan); fi
           emulator -avd tablet -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim "${gpu[@]}" \
             -skin 2560x1600 -dpi-device 320 -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true' EXIT
