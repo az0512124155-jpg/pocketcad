@@ -5307,7 +5307,7 @@ impl SolveApp {
         if self.pending_fit.is_none()
             && self.cam_anim.is_none()
             && let Some(fit) = self.viewport.fitted_window
-            && fit.follows(ctx.viewport_rect().size(), self.session.uid, self.docs.views.active().id, self.cam)
+            && fit.follows(ctx.viewport_rect().size(), ctx.content_rect().size(), self.session.uid, self.docs.views.active().id, self.cam)
             && !self.home.open
             && !self.docs.views.is_tiled()
             && self.session.active_sketch.is_none()
@@ -5363,6 +5363,7 @@ impl SolveApp {
             {
                 self.viewport.fitted_window = (!want.is_empty() && !self.docs.views.is_tiled()).then(|| viewport::FittedWindow {
                     size: ctx.viewport_rect().size(),
+                    content: ctx.content_rect().size(),
                     session: self.session.uid,
                     view: self.docs.views.active().id,
                     camera: to,

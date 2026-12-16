@@ -10915,6 +10915,7 @@ impl ViewportState {
 #[derive(Clone, Copy)]
 pub(crate) struct FittedWindow {
     pub size: egui::Vec2,
+    pub content: egui::Vec2,
     pub session: u64,
     pub view: u64,
     pub camera: Camera,
@@ -10924,10 +10925,16 @@ pub(crate) struct FittedWindow {
 
 #[cfg(any(target_os = "android", test))]
 impl FittedWindow {
-    pub(crate) fn follows(self, size: egui::Vec2, session: u64, view: u64, camera: Camera) -> bool {
+    pub(crate) fn follows(self, size: egui::Vec2, content: egui::Vec2, session: u64, view: u64, camera: Camera) -> bool {
+        // The new surface and its decor insets can arrive on different
+        // frames. Ignore the much larger reduction from a software keyboard.
+        let resized = (size - self.size).abs().max_elem() > 1.0;
+        let decor_changed = (content - self.content).abs().max_elem() > 1.0 && (size - content).abs().max_elem() <= 96.0;
         size.is_finite()
             && size.min_elem() > 0.0
-            && (size - self.size).abs().max_elem() > 1.0
+            && content.is_finite()
+            && content.min_elem() > 0.0
+            && (resized || decor_changed)
             && self.session == session
             && self.view == view
             && self.camera == camera
@@ -10940,16 +10947,22 @@ fn android_fit_follows_rotation_but_never_resets_manual_navigation() {
     let camera = Camera::default();
     let tablet = egui::vec2(1280.0, 800.0);
     let phone = egui::vec2(390.0, 844.0);
-    let fit = FittedWindow { size: tablet, session: 3, view: 2, camera, bounds: solidcraft_engine::geom::Aabb3::EMPTY, shared: true };
-    assert!(fit.follows(phone, 3, 2, camera));
-    assert!(!fit.follows(tablet, 3, 2, camera));
-    assert!(!fit.follows(egui::Vec2::ZERO, 3, 2, camera));
-    assert!(!fit.follows(phone, 4, 2, camera));
-    assert!(!fit.follows(phone, 3, 1, camera));
-    assert!(!fit.follows(phone, 3, 2, Camera { distance: camera.distance / 2.0, ..camera }));
+    let content = egui::vec2(1280.0, 744.0);
+    let fit = FittedWindow { size: tablet, content, session: 3, view: 2, camera, bounds: solidcraft_engine::geom::Aabb3::EMPTY, shared: true };
+    assert!(fit.follows(phone, phone, 3, 2, camera));
+    assert!(!fit.follows(tablet, content, 3, 2, camera));
+    let early = FittedWindow { content: egui::vec2(1280.0, 752.0), ..fit };
+    assert!(early.follows(tablet, content, 3, 2, camera));
+    assert!(!fit.follows(tablet, egui::vec2(1280.0, 424.0), 3, 2, camera));
+    assert!(!fit.follows(egui::Vec2::ZERO, content, 3, 2, camera));
+    assert!(!fit.follows(phone, egui::Vec2::ZERO, 3, 2, camera));
+    assert!(!fit.follows(phone, phone, 4, 2, camera));
+    assert!(!fit.follows(phone, phone, 3, 1, camera));
+    assert!(!fit.follows(phone, phone, 3, 2, Camera { distance: camera.distance / 2.0, ..camera }));
     let mut panned = camera;
     panned.target.x += 1.0;
-    assert!(!fit.follows(phone, 3, 2, panned));
+    assert!(!fit.follows(phone, phone, 3, 2, panned));
+    assert!(!early.follows(tablet, content, 3, 2, panned));
 }
 
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {

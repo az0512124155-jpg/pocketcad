@@ -36,6 +36,7 @@ const DEPTH_BITS: u8 = 32;
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("PocketCAD"));
+    log::info!("PocketCAD Android activity started");
     solidcraft_ui_egui::i18n::install();
     solidcraft_look::install_tables();
     solidcraft_ui_egui::workspace::install_tabs();
@@ -70,6 +71,8 @@ struct Pocket {
     dismissing: bool,
     /// Restore the normal click duration after egui consumes a delayed release.
     click_duration: Option<f64>,
+    /// Initial insets may legitimately be zero on a decor-fitted device.
+    frame_started: bool,
     /// The egui context, for the scale `repaint_on_window_event` reads touches at.
     ctx: egui::Context,
     /// The window's touches with their tool type, for the app's raw input stream.
@@ -166,6 +169,7 @@ impl Pocket {
             keyboard_field: None,
             dismissing: false,
             click_duration: None,
+            frame_started: false,
             ctx: cc.egui_ctx.clone(),
             pointers: touch::PointerReader::default(),
         }
@@ -299,7 +303,8 @@ impl eframe::App for Pocket {
             let bounds = self.window.content_rect();
             let scale = raw.viewport().native_pixels_per_point.map_or_else(|| ctx.pixels_per_point(), |dpi| dpi * ctx.zoom_factor());
             let insets = touch::safe_area(screen.size(), scale, [bounds.left, bounds.top, bounds.right, bounds.bottom]);
-            if ctx.input(|i| i.safe_area_insets()) != insets {
+            if !self.frame_started || ctx.input(|i| i.safe_area_insets()) != insets {
+                self.frame_started = true;
                 log::info!("PocketCAD content bounds: {:?}", screen - insets);
             }
             raw.safe_area_insets = Some(insets);

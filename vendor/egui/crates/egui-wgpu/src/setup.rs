@@ -118,8 +118,8 @@ impl WgpuSetup {
 
                 log::debug!("Creating wgpu instance with backends {backends:?}");
                 let desc = &create_new.instance_descriptor;
-                let descriptor = wgpu::InstanceDescriptor {
-                    backends: desc.backends,
+                let descriptor = |backends| wgpu::InstanceDescriptor {
+                    backends,
                     flags: desc.flags,
                     backend_options: desc.backend_options.clone(),
                     memory_budget_thresholds: desc.memory_budget_thresholds,
@@ -128,7 +128,21 @@ impl WgpuSetup {
                         .as_ref()
                         .map(|handle| handle.clone_for_wgpu()),
                 };
-                wgpu::util::new_instance_with_webgpu_detection(descriptor).await
+                // Android's native window has a single producer. wgpu creates a
+                // surface for each enabled backend before choosing the adapter.
+                // A Vulkan loader with no usable adapter can still claim that
+                // window, leaving GLES with EGL_BAD_ALLOC on its first frame.
+                #[cfg(target_os = "android")]
+                if backends == (wgpu::Backends::VULKAN | wgpu::Backends::GL) {
+                    let vk = wgpu::Instance::new(descriptor(wgpu::Backends::VULKAN));
+                    if !vk.enumerate_adapters(wgpu::Backends::VULKAN).await.is_empty() {
+                        log::info!("Using Vulkan for the Android window");
+                        return vk;
+                    }
+                    log::info!("Using OpenGL ES for the Android window");
+                    return wgpu::Instance::new(descriptor(wgpu::Backends::GL));
+                }
+                wgpu::util::new_instance_with_webgpu_detection(descriptor(desc.backends)).await
             }
             Self::Existing(existing) => existing.instance.clone(),
         }

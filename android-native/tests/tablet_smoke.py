@@ -224,12 +224,23 @@ def standard_views(pid, reset, front):
     require_change(shown, canvas(corner), "Restored cube", False)
 
 
+def fast_keys(word):
+    """Inject a real sequence of key presses without aging a prebuilt text batch."""
+    if not re.fullmatch("[a-z]+", word):
+        raise ValueError("Only simple letter sequences are supported")
+    help_text = shell("input help 2>&1 || true")
+    options = ["--async"] if "--async" in help_text else []
+    start = time.monotonic()
+    shell("input", "keyevent", *options, *["KEYCODE_" + letter.upper() for letter in word])
+    print("Android keys", len(word), options, "seconds", round(time.monotonic() - start, 2))
+
+
 def command_search(pid):
     before = canvas()
     tap("bar:search")
     screen("05f-search", pid)
     tap("palette:editor")
-    shell("input", "text", "extr")
+    fast_keys("extr")
     time.sleep(2)
     screen("05g-query", pid)
     tap("palette:clear")
@@ -260,8 +271,25 @@ def typing_scenario(pid):
         first = ink()
         time.sleep(0.65)
         return first & ink()
+    def stale_count():
+        return adb("logcat", "-d", "-s", "InputDispatcher:I").lower().count(b"stale")
+
     word = "extrude"
+    # The shell text command constructs all key timestamps up front and
+    # delivers them synchronously. Verify whether Android rejected stale
+    # events before comparing independent fast and spaced key streams.
+    before = stale_count()
+    start = time.monotonic()
     shell("input", "text", word)
+    print("Shell text seconds", round(time.monotonic() - start, 2))
+    time.sleep(6)
+    batch = text_only()
+    dropped = stale_count() - before
+    print("InputDispatcher stale records during shell text", dropped)
+    screen("69-shell-text", pid)
+    tap("palette:clear")
+    tap("palette:editor")
+    fast_keys(word)
     time.sleep(3)
     screen("70-typing-fast", pid)
     time.sleep(12)
@@ -276,9 +304,12 @@ def typing_scenario(pid):
     slow = text_only()
     screen("72-typing-spaced", pid)
     overlap = len(fast & slow) / max(1, len(fast | slow))
-    print("Search ink pixels", len(fast), len(slow), "overlap", overlap)
+    batch_overlap = len(batch & slow) / max(1, len(batch | slow))
+    print("Search ink pixels", len(fast), len(slow), "overlap", overlap, "shell text overlap", batch_overlap)
     if not slow or max(u for u, v in slow) - left < 78 or overlap < 0.78:
         raise RuntimeError("Fast and spaced typing did not show the same complete query")
+    if batch_overlap < 0.78 and dropped <= 0:
+        raise RuntimeError("The shell text query changed with no stale events reported")
     print("Verified fast and spaced search input")
 
 
@@ -694,6 +725,11 @@ def run(apk, scenario):
     print(shell("am", "start", "-W", "-n", APP + "/app.pocketcad.nativeapp.PocketActivity"))
     pid = shell("pidof", APP)
     wait_for_screen(pid)
+    startup = adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I")
+    backend = "Gl" if scenario == "compat" else "Vulkan"
+    if ("PocketCAD graphics: " + backend + ",").encode() not in startup:
+        raise RuntimeError("Expected the " + backend + " renderer on this emulator")
+    print("Verified Android renderer", backend)
     screen("00-editor", pid)
     tap("bar:home")
     time.sleep(7)
@@ -955,7 +991,7 @@ if __name__ == "__main__":
         # lifecycle evidence even when the native logger never starts.
         for name, args in [
             ("lifecycle", ("logcat", "-d", "-s", "ActivityManager", "ActivityTaskManager", "WindowManager",
-                           "NativeActivity", "AndroidRuntime", "BufferQueueProducer", "libEGL", "vulkan", "libc")),
+                           "NativeActivity", "AndroidRuntime", "InputDispatcher", "BufferQueueProducer", "libEGL", "vulkan", "libc")),
             ("threads", ("shell", "ps", "-A", "-T", "-o", "PID,TID,STAT,WCHAN,NAME")),
         ]:
             try:
