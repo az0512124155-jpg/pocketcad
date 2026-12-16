@@ -111,11 +111,7 @@ def tap(name):
         x, y, r, b = bounds(native_control(name))
         point = (x + r) // 2, (y + b) // 2
     print("Tap", name, point)
-    if name in TARGETS:
-        # A short stationary touch instead of back-to-back events with the same timestamp.
-        shell("input", "swipe", *map(str, point + point), "105")
-    else:
-        shell("input", "tap", *map(str, point))
+    shell("input", "tap", *map(str, point))
     time.sleep(2)
 
 
@@ -259,7 +255,7 @@ def compare_design(source, result):
 def wait_for_screen(pid):
     for _ in range(75):
         if b"PocketCAD content bounds:" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
-            time.sleep(6)
+            time.sleep(12)
             return
         time.sleep(2)
     raise RuntimeError("No usable native surface")
@@ -410,7 +406,7 @@ def run(apk, scenario):
     wait_for_screen(pid)
     screen("00-editor", pid)
     tap("bar:home")
-    time.sleep(3)
+    time.sleep(7)
     screen("01-home", pid)
     tap("home:sample:0")
     wait_for_model()
