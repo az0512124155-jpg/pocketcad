@@ -86,13 +86,15 @@ def native_control(name):
     # Rendering and a save worker both share the emulator CPUs. Wait for the
     # actual native dialog rather than guessing when a write will finish.
     for _ in range(10):
-        nodes = [node for node in tree() if matches(node)]
+        current = tree()
+        nodes = [node for node in current if matches(node)]
         if len(nodes) == 1:
             return nodes[0]
         if nodes:
             raise RuntimeError(f"Ambiguous control {name}")
         time.sleep(1)
     (OUTPUT / "missing-control.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    print("Visible controls", [(n.get("class"), n.get("resource-id"), n.get("text", "")[:90]) for n in current][:30])
     raise RuntimeError(f"Missing active control {name}")
 
 
@@ -109,7 +111,11 @@ def tap(name):
         x, y, r, b = bounds(native_control(name))
         point = (x + r) // 2, (y + b) // 2
     print("Tap", name, point)
-    shell("input", "tap", *map(str, point))
+    if name in TARGETS:
+        # A short stationary touch instead of back-to-back events with the same timestamp.
+        shell("input", "swipe", *map(str, point + point), "105")
+    else:
+        shell("input", "tap", *map(str, point))
     time.sleep(2)
 
 
@@ -136,6 +142,24 @@ def canvas(region=(450, 520, 2050, 1250)):
     image = pixels(2560, 1600)
     left, top, right, bottom = region
     return bytes(image[(y*2560+x)*4+1] for y in range(top, bottom, 6) for x in range(left, right, 6))
+
+
+def wait_for_model():
+    # On SwiftShader the first model frame can precede both the fitted camera
+    # and the end of the loading overlay by several seconds.
+    last = None
+    stable = 0
+    for _ in range(24):
+        time.sleep(2)
+        frame = canvas()
+        if last and sum(v < 188 for v in frame) > 1300 and sum(abs(a-b) > 9 for a, b in zip(last, frame)) < 40:
+            stable += 1
+            if stable == 3:
+                return
+        else:
+            stable = 0
+        last = frame
+    raise RuntimeError("The model did not settle on screen")
 
 
 def check_phone_fit():
@@ -270,7 +294,7 @@ def restart_and_reopen(pid, title, document, download):
     screen("22-reopened-files", new_pid)
     tap(title)
     tap("android:id/button1")
-    time.sleep(6)
+    wait_for_model()
     screen("23-reopened-design", new_pid)
     require_change(document, canvas(), "Saved design after restart", False)
     path, expected = download
@@ -327,7 +351,7 @@ def check_save_as(pid):
     screen("15-files", pid)
     tap(title)
     tap("android:id/button1")
-    time.sleep(6)
+    wait_for_model()
     screen("16-hebrew-title", pid)
     reference = canvas()
     tap("bar:home")
@@ -389,7 +413,7 @@ def run(apk, scenario):
     time.sleep(3)
     screen("01-home", pid)
     tap("home:sample:0")
-    time.sleep(6)
+    wait_for_model()
     screen("02-model", pid)
     if scenario == "files":
         reopened_pid = file_scenario(pid)
@@ -458,6 +482,9 @@ if __name__ == "__main__":
     OUTPUT.mkdir(exist_ok=True)
     try:
         run(sys.argv[1], sys.argv[2])
+    except Exception:
+        (OUTPUT / "failed-screen.png").write_bytes(adb("exec-out", "screencap", "-p"))
+        raise
     finally:
         log = adb("logcat", "-d", "-s", "PocketCAD:I", "AndroidRuntime:E", "libc:F", timeout=30)
         (OUTPUT / "android.log").write_bytes(log)
