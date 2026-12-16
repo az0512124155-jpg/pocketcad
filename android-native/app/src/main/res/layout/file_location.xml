@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingTop="12dp">
+        <TextView
+            android:id="@+id/file_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:fontFamily="sans-serif-medium"
+            android:textSize="17sp"
+            android:textDirection="ltr"
+            android:textAlignment="viewStart"
+            android:textIsSelectable="true"
+            android:textColor="?android:attr/textColorPrimary" />
+        <TextView
+            android:id="@+id/file_details"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="12dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:accessibilityLiveRegion="polite"
+            android:textSize="15sp"
+            android:textColor="?android:attr/textColorSecondary" />
+        <ProgressBar
+            android:id="@+id/copy_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:indeterminate="true"
+            android:visibility="gone" />
+        <Button
+            android:id="@+id/copy_downloads"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="56dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
+            android:backgroundTint="?android:attr/colorAccent"
+            android:textAllCaps="false"
+            android:textSize="16sp"
+            android:textColor="@android:color/white"
+            android:text="@string/copy_downloads" />
+        <Button
+            android:id="@+id/copy_folder"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
+            android:textAllCaps="false"
+            android:textSize="16sp"
+            android:textColor="?android:attr/colorAccent"
+            android:text="@string/copy_folder" />
+    </LinearLayout>
+</ScrollView>

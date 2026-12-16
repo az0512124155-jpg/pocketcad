@@ -63,6 +63,40 @@ pub(crate) fn overlay_back(raw: &mut egui::RawInput, dismissing: &mut bool, over
     });
 }
 
+/// A slow frame between down and up can be longer than egui's long-press
+/// timeout. Only the release of a still-clickable contact gets this frame's
+/// allowance. Movement, a long press already acted on, or cancellation wins.
+pub(crate) fn allow_delayed_tap(ctx: &egui::Context, raw: &egui::RawInput, release: Option<(egui::TouchId, std::time::Duration)>) -> Option<f64> {
+    let (contact, held) = release?;
+    let now = raw.time?;
+    let limit = ctx.options(|o| o.input_options.max_click_duration);
+    if held.as_secs_f64() > limit {
+        return None;
+    }
+    let started =
+        ctx.input(|i| if i.pointer.primary_down() && i.pointer.could_any_button_be_click() { i.pointer.press_start_time() } else { None })?;
+    let elapsed = now - started;
+    if !elapsed.is_finite() || elapsed <= limit {
+        return None;
+    }
+    let mut matched = false;
+    for event in &raw.events {
+        match event {
+            egui::Event::Touch { id, phase: egui::TouchPhase::End, .. } if *id == contact && !matched => matched = true,
+            egui::Event::Touch { id, phase: egui::TouchPhase::Move, .. } if *id == contact => {}
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } if matched => {
+                ctx.options_mut(|o| o.input_options.max_click_duration = elapsed + 0.001);
+                return Some(limit);
+            }
+            egui::Event::Touch { .. } | egui::Event::PointerGone | egui::Event::PointerButton { .. } | egui::Event::WindowFocused(false) => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// egui-winit emits PointerGone without a release when the primary touch cancels.
 pub(crate) fn cancel_pointer(ctx: &Context, raw: &mut RawInput) {
     let mut start = 0;
@@ -163,6 +197,54 @@ mod tests {
         assert!(!routed);
     }
 
+    #[test]
+    fn android_tap_duration_survives_a_slow_frame_without_replaying_drags_or_holds() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase, pos2};
+        use std::time::Duration;
+        let point = pos2(60.0, 40.0);
+        let button = |pressed| Event::PointerButton { pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let touch = |phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(8), phase, pos: point, force: None };
+        let frame = |time, events| RawInput { time: Some(time), events, ..Default::default() };
+        let tap = |held: u64, id, drag, already_held, cancelled, correct: bool| {
+            let ctx = egui::Context::default();
+            let normal = ctx.options(|o| o.input_options.max_click_duration);
+            let press = frame(1.0, vec![touch(TouchPhase::Start), Event::PointerMoved(point), button(true)]);
+            ctx.run_ui(press, |_| {}).textures_delta.clear();
+            if already_held {
+                ctx.run_ui(frame(2.0, vec![]), |_| {}).textures_delta.clear();
+            }
+            let mut events = Vec::new();
+            if drag {
+                events.push(Event::PointerMoved(pos2(108.0, 40.0)));
+            }
+            if cancelled {
+                events.extend([touch(TouchPhase::Cancel), Event::PointerGone]);
+            } else {
+                events.extend([touch(TouchPhase::End), button(false), Event::PointerGone]);
+            }
+            let release = frame(2.5, events);
+            let timing = correct.then_some((TouchId(id), Duration::from_millis(held)));
+            let restore = allow_delayed_tap(&ctx, &release, timing);
+            let mut clicked = false;
+            let mut output = ctx.run_ui(release, |ui| {
+                if let Some(limit) = restore {
+                    ui.ctx().options_mut(|o| o.input_options.max_click_duration = limit);
+                }
+                clicked |= ui.input(|i| i.pointer.primary_clicked());
+            });
+            output.textures_delta.clear();
+            assert_eq!(normal, ctx.options(|o| o.input_options.max_click_duration));
+            clicked
+        };
+        assert!(!tap(105, 8, false, false, false, false), "the raw delayed frame drops this tap");
+        assert!(tap(105, 8, false, false, false, true));
+        assert!(!tap(105, 7, false, false, false, true), "other finger");
+        assert!(!tap(995, 8, false, false, false, true), "held");
+        assert!(!tap(105, 8, true, false, false, true), "moved");
+        assert!(!tap(105, 8, false, true, false, true), "long press already handled");
+        assert!(!tap(105, 8, false, false, true, true), "cancel");
+    }
+
     fn button(pressed: bool) -> Event {
         Event::PointerButton { pos: POS, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
     }
@@ -226,6 +308,8 @@ mod tests {
             location: winit::dpi::PhysicalPosition::new(x, 40.0),
             force,
             tool_type,
+            #[cfg(target_os = "android")]
+            gesture_duration: None,
             id,
         })
     }
@@ -357,6 +441,9 @@ pub(crate) struct PointerReader {
     start: Instant,
     /// The touches down now, first first: the first is the primary one.
     touches: Vec<u64>,
+    /// None on secondary, cancelled, ambiguous or lost contacts.
+    #[cfg(target_os = "android")]
+    pub(crate) release: Option<(egui::TouchId, std::time::Duration)>,
 }
 
 impl PointerReader {
@@ -377,6 +464,14 @@ impl PointerReader {
                     self.touches.push(touch.id);
                 }
                 let is_primary = self.touches.first() == Some(&touch.id);
+                #[cfg(target_os = "android")]
+                {
+                    self.release = if phase == Phase::Up && is_primary && self.touches.len() == 1 && source == Source::Touch {
+                        touch.gesture_duration.map(|held| (egui::TouchId(touch.id), held))
+                    } else {
+                        None
+                    };
+                }
                 if matches!(phase, Phase::Up | Phase::Cancel) {
                     self.touches.retain(|t| *t != touch.id);
                 }
@@ -392,6 +487,10 @@ impl PointerReader {
             }
             WindowEvent::Focused(false) => {
                 self.touches.clear();
+                #[cfg(target_os = "android")]
+                {
+                    self.release = None;
+                }
                 self.frame.lost = true;
             }
             _ => {}
@@ -406,7 +505,13 @@ impl PointerReader {
 
 impl Default for PointerReader {
     fn default() -> Self {
-        Self { frame: PointerFrame::default(), start: Instant::now(), touches: Vec::new() }
+        Self {
+            frame: PointerFrame::default(),
+            start: Instant::now(),
+            touches: Vec::new(),
+            #[cfg(target_os = "android")]
+            release: None,
+        }
     }
 }
 

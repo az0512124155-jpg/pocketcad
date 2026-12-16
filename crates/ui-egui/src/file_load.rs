@@ -959,6 +959,20 @@ pub fn begin_request(app: &mut SolveApp, mut request: Request) -> Result<(), Str
 }
 
 fn report_export(app: &mut SolveApp, request: &Request, result: &Value) {
+    // Only the foreground export chosen by the user should prompt for a device copy.
+    // Printed sheets, replies, control-channel and assistant requests have their own destinations.
+    #[cfg(target_os = "android")]
+    if !request.path.is_empty()
+        && !request.print
+        && !request.app_only
+        && request.reply.is_none()
+        && request.ticket.is_none()
+        && request.chat_turn.is_none()
+        && result.get("slicer").is_none()
+        && result.get("slicer_error").is_none()
+    {
+        crate::save_job::offer_device_copy(app, Some(&request.path));
+    }
     if request.kind == Kind::ExportMesh {
         crate::dialogs_save_mesh::report(app, result);
     } else if !request.path.is_empty() {

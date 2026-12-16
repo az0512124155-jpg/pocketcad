@@ -68,6 +68,8 @@ struct Pocket {
     keyboard_field: Option<egui::Id>,
     /// A Back press routed to a transient surface must keep its matching release.
     dismissing: bool,
+    /// Restore the normal click duration after egui consumes a delayed release.
+    click_duration: Option<f64>,
     /// The egui context, for the scale `repaint_on_window_event` reads touches at.
     ctx: egui::Context,
     /// The window's touches with their tool type, for the app's raw input stream.
@@ -79,17 +81,17 @@ impl Pocket {
         solidcraft_ui_egui::install_logic_input_guard(&cc.egui_ctx);
         solidcraft_ui_egui::fonts::setup_fonts(&cc.egui_ctx);
         let mut services = Services::default();
-        // Open, Import and New drawing use Android's picker (PocketActivity); Save and Export write
-        // into the app's folder (task E).
+        // Keep the editable working copy in app storage. Only completed saves and exports
+        // can offer an independent copy through the Android picker.
         let files_app_data = picker_app.internal_data_path();
         let window = picker_app.clone();
         let save_app = picker_app.clone();
         let files_app = picker_app.clone();
         let files_ctx = cc.egui_ctx.clone();
         let receipt = picker_app.clone();
-        services.design_saved = Some(Box::new(move |path| {
+        services.file_written = Some(Box::new(move |path| {
             if launch_picker(&receipt, Picker::Written(path)).is_none() {
-                log::warn!("Could not offer a copy of the saved design");
+                log::warn!("Could not offer a copy of the saved file");
             }
         }));
         services.saved_files = Some(Box::new(move || -> Option<FilePickerFuture> {
@@ -157,7 +159,16 @@ impl Pocket {
         }
         // The empty design takes Units of new designs, as in the other apps.
         solidcraft_ui_egui::prefs::apply_new_design(&mut app);
-        Self { window, app, save_error, keyboard_field: None, dismissing: false, ctx: cc.egui_ctx.clone(), pointers: touch::PointerReader::default() }
+        Self {
+            window,
+            app,
+            save_error,
+            keyboard_field: None,
+            dismissing: false,
+            click_duration: None,
+            ctx: cc.egui_ctx.clone(),
+            pointers: touch::PointerReader::default(),
+        }
     }
 }
 
@@ -193,7 +204,7 @@ fn launch_picker(app: &AndroidApp, picker: Picker<'_>) -> Option<()> {
             }
             Picker::Written(path) => {
                 let file = env.new_string(path)?;
-                env.call_method(&activity, jni_str!("designSaved"), jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&file)])?;
+                env.call_method(&activity, jni_str!("fileWritten"), jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&file)])?;
             }
             Picker::Open | Picker::Saved => {
                 let method = if matches!(picker, Picker::Saved) { jni_str!("savedFiles") } else { jni_str!("pickFile") };
@@ -267,6 +278,9 @@ impl eframe::App for Pocket {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(limit) = self.click_duration.take() {
+            ctx.options_mut(|o| o.input_options.max_click_duration = limit);
+        }
         self.app.logic(ctx);
         if let Some(error) = self.save_error.borrow_mut().take() {
             self.app.set_status(error, true);
@@ -298,6 +312,7 @@ impl eframe::App for Pocket {
                 || ctx.memory(|memory| memory.top_modal_layer().is_some())
         });
         self.app.raw_input_hook_with_input(ctx, raw, self.pointers.take());
+        self.click_duration = touch::allow_delayed_tap(ctx, raw, self.pointers.release.take());
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(&mut touch::content_ui(ui));

@@ -22,6 +22,8 @@ under LICENSE-BRAND: read it before any rebranding of user-visible names or icon
 ### What PocketCAD changed (keep this list current)
 | Change | Where |
 |---|---|
+| Android passes the measured duration of a completed touch to the app. A late frame may keep a short finger tap that would otherwise time out. Drag distance, cancellation and a long press still win. | `vendor/winit/src/{event,platform_impl/android/mod}.rs`, `apps/pocketcad-android/src/{touch,lib}.rs` |
+| Folded Home navigation places Saved files beside Recent. Recent projects offer Copy saved version, and Android's Saved files list can filter by name or extension. The save receipt can open Downloads and shows the actual copy name. | `crates/ui-kit/src/start_page.rs`, `crates/ui-egui/src/home.rs`, `android-native/app/src/main/` |
 | The touch Display menu offers a per-view cube toggle and seven named views. Shared popup rows and secondary targets use a 44 pt minimum. | `crates/ui-egui/src/navigation_bar_view.rs`, `crates/ui-kit/src/{menu,menu_popup}.rs`, `assets/locales/pending/pocketcad-cube.json` |
 | Touch command search leaves room for the keyboard, offers clear and close, and uses 48 pt rows. Android Back routes to Escape for a foreground menu, command search or modal. | `crates/ui-kit/src/search.rs`, `crates/ui-egui/src/shortcut_box.rs`, `apps/pocketcad-android/src/{lib,touch}.rs` |
 | A fitted model follows an Android window resize. Changes to keyboard insets, manual zoom, pan, another tab and separate drawing views do not reset the camera. | `crates/ui-egui/src/{lib,viewport}.rs` |
@@ -30,7 +32,7 @@ under LICENSE-BRAND: read it before any rebranding of user-visible names or icon
 | Touch ribbon with a fold control, label toggle, all-tabs menu and adaptive command search. Android fits the editor inside native content bounds. Home balances sample rows, skips empty navigation groups, keeps Back visible on narrow screens and gives recent designs a touch menu and a larger search field. | `apps/pocketcad-android/src/{lib,touch}.rs`, `vendor/winit/src/platform_impl/android/mod.rs`, `android-native/app/src/main/res/values/styles.xml`, `crates/ui-egui/src/{home,toolbar}.rs`, `crates/ui-kit/src/{app_bar,ribbon,start_page,file_view,fields}.rs` |
 | Compact tablet view cube. The same 120–132 pt reservation positions the navigator and keeps touches separate from the model. Face names fit the projection and arrows follow camera roll even slightly off axis. A tap has to start and end on the same target. Narrow bars keep Undo ahead of Redo, link the logo to Home and move the label and fold switches into the tabs menu as space runs out. | `crates/ui-kit/src/{view_compass,app_bar,app_bar_layout,ribbon}.rs`, `crates/ui-egui/src/{viewport,viewport_layout,toolbar}.rs` |
 | Android reads its Hebrew and Arabic system fonts when present. Recent designs, document tabs and Back keep Latin extensions together and use display ordering for RTL names without changing search or storage. | `crates/ui-egui/src/fonts.rs`, `crates/ui-kit/src/{file_view,app_bar}.rs` |
-| Native Android recovery, background imports, editable Save As names, Saved files and user-directed copies. A design save offers a verified download or Android folder selection after the engine commits the working copy. | `apps/pocketcad-android/src/lib.rs`, `android-native/app/src/main/`, `crates/ui-egui/src/{lib,file_picker,home,recovery_ui,save_job}.rs`. The native workflow defaults to standard debug, manual tester_tools enables the Pro test switch. |
+| Native Android recovery, background imports, editable Save As names, Saved files and user-directed copies. A successful design save or single-file model or drawing export offers a verified download or Android folder selection. Saved files offers the same destinations. | `apps/pocketcad-android/src/lib.rs`, `android-native/app/src/main/`, `crates/ui-egui/src/{lib,file_picker,file_load,home,recovery_ui,save_job,toolbar}.rs`. The native workflow defaults to standard debug, manual tester_tools enables the Pro test switch. |
 | Tablet Home with three primary actions, expandable tools, searchable recent gallery, list mode and active-tab resume | `crates/ui-kit/src/{start_page,file_view}.rs`, `crates/ui-egui/src/home.rs` |
 | Tablet sketch guidance, eight tool shortcuts, touch replacement, four-way face menu, depth ruler with precision steps and adaptive number pad | `crates/ui-egui/src/{sketch_palette,dialogs_dense,context_menu,touch_keyboard}.rs`, `crates/ui-kit/src/{fields,number_pad,radial}.rs` |
 | PocketCAD theme (light, graphite ink, soft blue `#3f6ea6`, panel opacity 88 %, blur 14 px) | `crates/look/themes/pocketcad.json` (built from `cupertino.json`) |
@@ -82,10 +84,11 @@ Work: ROADMAP.md, CONTRIBUTING.md ("Where help is wanted most"), `help wanted`, 
 - Kernel operations (any CAD app needs them) go in `solidcore/`; one feature's math goes in a `crates/feature-*` crate that uses `crates/math` and reaches the kernel only through `kernel-api` (no `solidcore*` dependency): `.agents/skills/solidcraft-layers/SKILL.md`.
 - Only `crates/kernel` uses truck; solidcore only via `solidcore-ops`/`-tess`/`-record` (`xtask/solidcore-seam.txt`): `cargo xtask layers`/`app-geometry`, `docs/layers.md`.
 - One outer UI container, one camera path (`navigation::handle`), colours from theme tokens: `cargo xtask ui-containers`.
-- Rust-only app code, with one exception the owner approved (2026-12-10): the native Android build
-  has a small Java `PocketActivity` (`android-native/app/src/main/java/`) that only shows the system
-  file picker and copies the chosen file to the app's cache for Rust. Java for anything else needs
-  the owner's approval first. Builds for wasm: `cargo xtask wasm`, `cargo xtask web-offline-test`.
+- Rust-only app code with the owner's native Android file-handling exception (2026-12-10,
+  expanded 2026-12-15). Java `PocketActivity` and `DesignFiles` in `android-native/app/src/main/java/`
+  may handle Android file pickers, local copies, Downloads, save locations and verification.
+  Java for unrelated features needs the owner's approval first. Builds for wasm: `cargo xtask wasm`,
+  `cargo xtask web-offline-test`.
 - Name: SolidCraft; old name: `docs/compatibility.md`.
 - Sort message catalogs, `mod` lines and languages: `cargo xtask lists`. No generated-file edits (`docs/features.md`, `THIRD-PARTY-LICENSES.txt`).
 - One new file per design-format change in `crates/doc/src/format/pending/`: `scripts/test-format-pending.sh`.

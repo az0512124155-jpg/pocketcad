@@ -887,6 +887,10 @@ pub struct Touch {
     /// - **Other platforms:** [`ToolType::Unknown`] today; they do not say yet.
     // SolidCraft: see `ToolType`.
     pub tool_type: ToolType,
+    /// Android's measured duration of the gesture on a final finger release.
+    /// Both event times use the same monotonic clock, independent of rendering.
+    #[cfg(target_os = "android")]
+    pub gesture_duration: Option<std::time::Duration>,
     /// Unique identifier of a finger.
     pub id: u64,
 }
@@ -1121,6 +1125,8 @@ mod tests {
                     id: 0,
                     force: Some(event::Force::Normalized(0.0)),
                     tool_type: event::ToolType::Unknown,
+                    #[cfg(target_os = "android")]
+                    gesture_duration: None,
                 }));
                 with_window_event(ThemeChanged(crate::window::Theme::Light));
                 with_window_event(Occluded(true));
@@ -1211,6 +1217,8 @@ mod tests {
             id: 0,
             force: Some(event::Force::Normalized(0.0)),
             tool_type: event::ToolType::Unknown,
+            #[cfg(target_os = "android")]
+            gesture_duration: None,
         }
         .clone();
         let _ =

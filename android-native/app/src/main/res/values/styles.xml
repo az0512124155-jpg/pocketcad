@@ -2,10 +2,18 @@
     <!-- The native renderer needs the system to fit its surface around bars, cutouts and the IME. -->
     <style name="NativeTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#f3f4f6</item>
+        <item name="android:colorAccent">#315f91</item>
+        <item name="android:alertDialogTheme">@style/FileDialog</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+    <style name="FileDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#315f91</item>
+        <item name="android:colorControlActivated">#315f91</item>
+        <item name="android:textColorPrimary">#20262e</item>
+        <item name="android:textColorSecondary">#505b68</item>
     </style>
 </resources>

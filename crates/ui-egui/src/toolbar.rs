@@ -1150,6 +1150,8 @@ fn save_drawing_file_as(app: &mut SolveApp, id: u64, file: &str) {
             Ok(saved) => {
                 let written = saved["path"].as_str().unwrap_or(&path).to_string();
                 app.home.add_recent(&written);
+                #[cfg(target_os = "android")]
+                crate::save_job::offer_device_copy(app, Some(&written));
                 let name = std::path::Path::new(&written).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(written);
                 app.set_localized_status(tr!(app, "drawing.file_saved", name = &name), false);
             }
@@ -1251,7 +1253,7 @@ fn export_sdf_folder(app: &mut SolveApp) {
         match app.run("file.export", json!({"path": path, "format": "sdf"})) {
             Ok(result) => {
                 let folder = result.get("path").and_then(Value::as_str).map_or_else(|| path.clone(), str::to_string);
-                exported(app, &folder, &result);
+                export_status(app, &folder, &result);
             }
             Err(e) => app.set_status(e, true),
         }
@@ -1326,10 +1328,22 @@ fn export_as(app: &mut SolveApp, ext: &str, format: Option<&str>) {
     });
 }
 
+/// The toolbar and component menu both come here after a successful file export.
+/// A folder or a bundle of sidecar files would be incomplete as a single copy.
+pub(crate) fn exported(app: &mut SolveApp, path: &str, result: &Value) {
+    export_status(app, path, result);
+    #[cfg(target_os = "android")]
+    if let Some(ext) = std::path::Path::new(path).extension().and_then(|s| s.to_str())
+        && !matches!(ext.to_ascii_lowercase().as_str(), "urdf" | "xml" | "sdf")
+    {
+        crate::save_job::offer_device_copy(app, Some(path));
+    }
+}
+
 /// The status line after an export: where the file went, with the bodies the exporter skipped and
 /// the first warning its writer gave. Each warning is kept in Messages, so what the file leaves out
 /// stays readable after the chip fades.
-pub(crate) fn exported(app: &mut SolveApp, path: &str, result: &Value) {
+fn export_status(app: &mut SolveApp, path: &str, result: &Value) {
     use crate::i18n::LocaleNames as _;
 
     let listed = |key: &str| -> Vec<String> {

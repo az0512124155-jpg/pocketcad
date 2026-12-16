@@ -1,11 +1,10 @@
 {
-  "en": {
-    "home.saved_files": "Saved files"
-  },
-  "de": {
-    "home.saved_files": "Gespeicherte Dateien"
-  },
-  "he": {
-    "home.saved_files": "קבצים שמורים"
-  }
+  "ar": {"home.copy_saved": "نسخ الإصدار المحفوظ…", "home.saved_files": "الملفات المحفوظة"},
+  "de": {"home.copy_saved": "Gespeicherte Version kopieren…", "home.saved_files": "Gespeicherte Dateien"},
+  "en": {"home.copy_saved": "Copy saved version…", "home.saved_files": "Saved files"},
+  "he": {"home.copy_saved": "העתקת הגרסה השמורה…", "home.saved_files": "קבצים שמורים"},
+  "ja": {"home.copy_saved": "保存したバージョンをコピー…", "home.saved_files": "保存したファイル"},
+  "ko": {"home.copy_saved": "저장한 버전 복사…", "home.saved_files": "저장한 파일"},
+  "vi": {"home.copy_saved": "Sao chép phiên bản đã lưu…", "home.saved_files": "Tệp đã lưu"},
+  "zh": {"home.copy_saved": "复制已保存的版本…", "home.saved_files": "已保存的文件"}
 }

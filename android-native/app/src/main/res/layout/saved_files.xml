@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:paddingTop="8dp">
+    <SearchView
+        android:id="@+id/find_saved"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:minHeight="48dp"
+        android:iconifiedByDefault="false"
+        android:queryHint="@string/search_saved"
+        android:inputType="textFilter"
+        android:imeOptions="actionSearch" />
+    <TextView
+        android:id="@+id/saved_empty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="24dp"
+        android:paddingVertical="18dp"
+        android:visibility="gone"
+        android:textSize="16sp"
+        android:accessibilityLiveRegion="polite"
+        android:textColor="?android:attr/textColorSecondary" />
+    <ListView
+        android:id="@+id/saved_list"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="vertical"
+        android:dividerHeight="1dp" />
+</LinearLayout>

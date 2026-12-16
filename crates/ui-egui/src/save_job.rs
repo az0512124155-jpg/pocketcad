@@ -199,15 +199,15 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
     };
     #[cfg(target_os = "android")]
     if r.is_ok() {
-        notify_saved(app, app.session.path.as_deref());
+        offer_device_copy(app, app.session.path.as_deref());
     }
     offer_container(app, &r);
     false
 }
 
 #[cfg(target_os = "android")]
-fn notify_saved(app: &SolveApp, path: Option<&str>) {
-    if let (Some(notify), Some(path)) = (&app.services.design_saved, path) {
+pub(crate) fn offer_device_copy(app: &SolveApp, path: Option<&str>) {
+    if let (Some(notify), Some(path)) = (&app.services.file_written, path.filter(|path| !path.is_empty())) {
         notify(path);
     }
 }
@@ -356,7 +356,7 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
                     // active. Never show a picker during shutdown or on failure.
                     #[cfg(target_os = "android")]
                     if !wait {
-                        notify_saved(app, copy.path.as_deref());
+                        offer_device_copy(app, copy.path.as_deref());
                     }
                     active_outcome = app.session.uid == copy.uid && app.session.document_id == copy.document_id;
                     if active_outcome {
@@ -417,7 +417,7 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
                 finish_result(app, command, &r);
             } else if r.is_ok() {
                 if let Some(path) = background_saved_path.as_deref() {
-                    let status = tr!(app, "ui.design_saved", path = crate::display_user_path(path));
+                    let status = tr!(app, "ui.design_saved", path = &crate::saved_location(app, path));
                     app.set_localized_status(status, false);
                 }
                 offer_container(app, &r);
@@ -506,7 +506,7 @@ fn report_save_all_status(
     let skipped_count = skipped.len();
     let status = match (saved_count, skipped_count) {
         (0, 0) => tr!(app, "ui.save_all_nothing").to_string(),
-        (1, 0) => tr!(app, "ui.design_saved", path = crate::display_user_path(&saved_paths[0])),
+        (1, 0) => tr!(app, "ui.design_saved", path = &crate::saved_location(app, &saved_paths[0])),
         (n, 0) => tr!(app, "ui.save_all_saved", count = &n.to_string()),
         (0, k) => {
             let reasons = save_all_reasons_summary(app, skipped);
@@ -1454,6 +1454,22 @@ mod tests {
         // Any other message takes the offer away.
         h.app.set_status("Saved", false);
         assert!(!h.app.status_save_sc);
+    }
+
+    #[test]
+    fn android_notices_only_shorten_saved_files_and_imported_working_copies() {
+        use crate::android_working_name;
+        assert_eq!(android_working_name("/storage/emulated/0/Android/data/app.pocketcad.native.v61/files/PocketCAD/מארז 2.sc"), Some("מארז 2.sc"));
+        assert_eq!(android_working_name("/data/user/0/app.pocketcad.native/files/design-imports/open-43/part.sc"), Some("part.sc"));
+        for path in [
+            "/sdcard/Download/PocketCAD/part.sc",
+            "/data/user/0/app.pocketcad.native/files/recovery/recovered.sc",
+            "/data/user/0/app.pocketcad.native/files/PocketCAD/.partial",
+            "/data/user/0/app.pocketcad.native/files/PocketCAD/old/part.sc",
+            "/data/user/0/other.app/files/PocketCAD/part.sc",
+        ] {
+            assert_eq!(android_working_name(path), None);
+        }
     }
 
     #[test]

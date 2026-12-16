@@ -76,6 +76,8 @@ pub struct Start<'a, A> {
     pub actions_title: Label<'a>,
     pub actions: Tiles<'a, A>,
     pub recent_title: Label<'a>,
+    /// One-tap access to the host's saved files when the navigation rail is tucked away.
+    pub saved_files: Option<(Label<'a>, A)>,
     /// Shown when there are no recent files.
     pub recent_empty: Label<'a>,
     pub recent: Vec<Recent<'a, A>>,
@@ -282,7 +284,7 @@ fn content<A>(ui: &mut egui::Ui, id: &str, heading: (&str, &str, Option<&str>), 
                 crate::text(ui, message, crate::Text::Error(&format!("{id}_status")));
             }
             match body.take() {
-                Some(Body::Start(start)) => start_content(ui, id, *start, chosen),
+                Some(Body::Start(start)) => start_content(ui, id, *start, narrow, chosen),
                 Some(Body::Tiles(tiles)) => tile_grid(ui, tiles, chosen),
                 Some(Body::Reviews(reviews)) => review_list(ui, id, reviews, chosen),
                 None => {}
@@ -311,19 +313,51 @@ fn tile_grid<A>(ui: &mut egui::Ui, tiles: Tiles<'_, A>, chosen: &mut Option<A>) 
     });
 }
 
-fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, off: &str, on: &str) -> bool {
+/// Returns the toggle state and a separate press on the saved-files shortcut.
+fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, toggle: Option<(&str, &str)>, saved: Option<&str>) -> (bool, bool) {
     let key = ui.make_persistent_id(id);
     let mut active = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
+    let side = crate::ribbon::TOUCH_TARGET;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), side), egui::Sense::hover());
     let t = Tokens::get();
-    let label = tr_by_id(if active { on } else { off });
     let font = crate::type_face::semibold(t.font_button);
-    let measure = |key| ui.painter().layout_no_wrap(tr_by_id(key).to_owned(), font.clone(), t.form_ink).size().x;
-    let label_width = measure(on).max(measure(off)) + crate::ribbon::TOUCH_TARGET;
-    let icon_only = label_width > rect.width() * 0.48;
-    let width = if icon_only { crate::ribbon::TOUCH_TARGET.min(rect.width()) } else { label_width };
-    let button = egui::Rect::from_min_size(egui::pos2(rect.right() - width, rect.top()), vec2(width, rect.height()));
-    let heading = egui::Rect::from_min_max(rect.min, egui::pos2((button.left() - t.space_8).max(rect.left()), rect.bottom()));
+    let measure = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.form_ink).size().x;
+    let saved_width = saved.map_or(0.0, |label| measure(label) + side);
+    let title_min = measure(title).max(76.0);
+    let mut heading = rect;
+    if let Some((off, on)) = toggle {
+        let label = tr_by_id(if active { on } else { off });
+        let width = measure(tr_by_id(on)).max(measure(tr_by_id(off))) + side;
+        let compact = width > rect.width() * 0.48 || (saved.is_some() && width + saved_width + 112.0 > rect.width());
+        let width = if compact { side.min(rect.width()) } else { width };
+        let button = egui::Rect::from_min_size(egui::pos2(rect.right() - width, rect.top()), vec2(width, side));
+        let glyph = if id == "home:more" {
+            "chevron"
+        } else if active {
+            "grid"
+        } else {
+            "list"
+        };
+        if heading_action(ui, button, id, glyph, label, compact, id == "home:more" && active) {
+            active = !active;
+            ui.data_mut(|d| d.insert_temp(key, active));
+        }
+        heading.max.x = (button.left() - t.space_8).max(rect.left());
+    }
+    let mut picked = false;
+    if let Some(label) = saved {
+        // Keep the folder's name readable even on split screens. Move it to a new row
+        // before reducing the title or taking space away from the list/grid switch.
+        let button = if saved_width + t.space_8 + title_min <= heading.width() {
+            let row = egui::Rect::from_min_size(egui::pos2(heading.right() - saved_width, rect.top()), vec2(saved_width, side));
+            heading.max.x = row.left() - t.space_8;
+            row
+        } else {
+            ui.add_space(t.space_6);
+            ui.allocate_exact_size(vec2(rect.width(), side), egui::Sense::hover()).0
+        };
+        picked = heading_action(ui, button, "home:files", "folder", label, false, false);
+    }
     let large = crate::type_face::semibold(t.font_start_title);
     let heading_font = if id == "home:more" && ui.painter().layout_no_wrap(title.to_owned(), large.clone(), t.form_ink).size().x <= heading.width() {
         large
@@ -333,27 +367,25 @@ fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, off: &str, on: &str) -
         crate::type_face::semibold(t.font_intro)
     };
     crate::paint_text(ui, heading, title, heading_font, t.form_ink, false);
-    let response = ui.interact(button, key, egui::Sense::click());
+    (active, picked)
+}
+
+fn heading_action(ui: &mut egui::Ui, button: egui::Rect, id: &str, glyph: &str, label: &str, icon_only: bool, flipped: bool) -> bool {
+    let t = Tokens::get();
+    let response = ui.interact(button, ui.make_persistent_id(id), egui::Sense::click());
     let fill = if response.hovered() { t.hover } else { t.file_surface };
     ui.painter().rect(button, t.radius_md, fill, t.tertiary_border(t.file_border), egui::StrokeKind::Inside);
     let icon_at = if icon_only { button.center() } else { button.left_center() + vec2(18.0, 0.0) };
     let icon = egui::Rect::from_center_size(icon_at, vec2(16.0, 16.0));
-    if id == "home:more" && active {
-        crate::icons::paint_ink_flipped(ui.painter(), icon, "chevron", t.form_ink);
+    if flipped {
+        crate::icons::paint_ink_flipped(ui.painter(), icon, glyph, t.form_ink);
     } else {
-        let glyph = if id == "home:more" {
-            "chevron"
-        } else if active {
-            "grid"
-        } else {
-            "list"
-        };
         crate::icons::paint_ink(ui.painter(), icon, glyph, t.form_ink);
     }
     if !icon_only {
         let mut caption = button.shrink2(vec2(t.space_8, 0.0));
         caption.min.x = icon.right() + t.space_6;
-        crate::paint_text(ui, caption, label, font, t.form_ink, false);
+        crate::paint_text(ui, caption, label, crate::type_face::semibold(t.font_button), t.form_ink, false);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(button, t.radius_md, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
@@ -361,11 +393,7 @@ fn home_heading(ui: &mut egui::Ui, title: &str, id: &str, off: &str, on: &str) -
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     publish(id, &response);
-    if response.clicked() {
-        active = !active;
-        ui.data_mut(|d| d.insert_temp(key, active));
-    }
-    active
+    response.clicked()
 }
 
 fn recent_matches(title: &str, path: &str, query: &str) -> bool {
@@ -433,9 +461,9 @@ fn recent_item<A>(ui: &mut egui::Ui, id: &str, index: usize, row: Recent<'_, A>,
     }
 }
 
-fn start_content<A>(ui: &mut egui::Ui, id: &str, start: Start<'_, A>, chosen: &mut Option<A>) {
+fn start_content<A>(ui: &mut egui::Ui, id: &str, start: Start<'_, A>, narrow: bool, chosen: &mut Option<A>) {
     let t = Tokens::get();
-    let Start { banner, actions_title, actions, recent_title, recent_empty, recent, samples_title, samples } = start;
+    let Start { banner, actions_title, actions, recent_title, saved_files, recent_empty, recent, samples_title, samples } = start;
     if let Some(banner) = banner {
         let banner_id = format!("{id}:recovery");
         let message = RecoveryMessage {
@@ -474,7 +502,7 @@ fn start_content<A>(ui: &mut egui::Ui, id: &str, start: Start<'_, A>, chosen: &m
     }
     if crate::ribbon::TOUCH {
         let mut actions = actions;
-        let expanded = actions.tiles.len() > 3 && home_heading(ui, &actions_title, "home:more", "ui.app_bar_more", "ui.collapse");
+        let expanded = actions.tiles.len() > 3 && home_heading(ui, &actions_title, "home:more", Some(("ui.app_bar_more", "ui.collapse")), None).0;
         if actions.tiles.len() <= 3 {
             FileView::title(ui, &actions_title);
         }
@@ -487,12 +515,18 @@ fn start_content<A>(ui: &mut egui::Ui, id: &str, start: Start<'_, A>, chosen: &m
         FileView::section(ui, &actions_title, t.space_12, |ui| tile_grid(ui, actions, chosen));
     }
     ui.add_space(t.file_section_gap);
-    if crate::ribbon::TOUCH && !recent.is_empty() {
-        let list = home_heading(ui, &recent_title, "home:layout", "render.library_list", "render.library_grid");
+    let saved_files = saved_files.filter(|_| narrow && crate::ribbon::TOUCH);
+    if crate::ribbon::TOUCH && (!recent.is_empty() || saved_files.is_some()) {
+        let toggle = (!recent.is_empty()).then_some(("render.library_list", "render.library_grid"));
+        let (list, picked) = home_heading(ui, &recent_title, "home:layout", toggle, saved_files.as_ref().map(|(label, _)| label.as_ref()));
+        if picked && let Some((_, action)) = saved_files {
+            *chosen = Some(action);
+        }
         ui.add_space(t.space_10);
+        let empty = recent.is_empty();
         let query_id = ui.make_persistent_id("home_filter");
         let mut query = ui.data(|d| d.get_temp::<String>(query_id)).unwrap_or_default();
-        if recent.len() >= 4 || !query.is_empty() {
+        if !empty && (recent.len() >= 4 || !query.is_empty()) {
             ui.horizontal(|ui| {
                 let clear = !query.is_empty();
                 let side = crate::ribbon::TOUCH_TARGET;
@@ -515,7 +549,9 @@ fn start_content<A>(ui: &mut egui::Ui, id: &str, start: Start<'_, A>, chosen: &m
             ui.add_space(t.space_10);
         }
         let visible: Vec<_> = recent.into_iter().enumerate().filter(|(_, row)| recent_matches(&row.title, &row.path, &query)).collect();
-        if visible.is_empty() {
+        if empty {
+            FileView::detail(ui, &recent_empty);
+        } else if visible.is_empty() {
             FileView::detail(ui, tr_by_id("ui.browser_search_none"));
         } else if list {
             FileView::recent_list(ui, |ui| {
@@ -650,6 +686,7 @@ mod tests {
                     tiles: vec![tile("start:first", Icon::Kit("new"), true), tile("start:second", Icon::Texture(HOST_ICON), false)],
                 },
                 recent_title: "Recent".into(),
+                saved_files: Some(("Saved files".into(), Picked::Rail("saved"))),
                 recent_empty: "Nothing yet".into(),
                 recent: (0..recent)
                     .map(|i| Recent {
@@ -759,6 +796,27 @@ mod tests {
     #[test]
     fn start_page_disabled_rail_entry_returns_nothing() {
         assert_eq!(click(egui::vec2(1400.0, 900.0), "start:save", 0), []);
+    }
+
+    #[test]
+    fn saved_files_stays_visible_when_the_rail_folds_even_without_recents() {
+        if !crate::ribbon::TOUCH {
+            return;
+        }
+        for width in [200.0, 320.0, 390.0, 600.0] {
+            for recent in [0, 1, 6] {
+                let mut drive = Drive::new(vec2(width, 1024.0), recent);
+                let files = solidcraft_ui_registry::rect_of("home:files").unwrap();
+                assert!(files.left() >= 0.0 && files.right() <= width && files.height() >= 44.0);
+                if let Some(toggle) = solidcraft_ui_registry::rect_of("home:layout") {
+                    assert!(!toggle.intersects(files));
+                }
+                drive.click("home:files");
+                assert_eq!(drive.chosen, [Picked::Rail("saved")]);
+            }
+        }
+        let _drive = Drive::new(vec2(1280.0, 800.0), 3);
+        assert!(solidcraft_ui_registry::rect_of("home:files").is_none());
     }
 
     #[test]

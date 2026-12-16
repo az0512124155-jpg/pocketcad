@@ -430,6 +430,15 @@ impl<T: 'static> EventLoop<T> {
                                 id: pointer.pointer_id() as u64,
                                 force: Some(Force::Normalized(pointer.pressure() as f64)),
                                 tool_type,
+                                gesture_duration: if motion_event.action() == MotionAction::Up {
+                                    motion_event
+                                        .event_time()
+                                        .checked_sub(motion_event.down_time())
+                                        .and_then(|nanos| u64::try_from(nanos).ok())
+                                        .map(Duration::from_nanos)
+                                } else {
+                                    None
+                                },
                             }),
                         };
                         callback(event, self.window_target());

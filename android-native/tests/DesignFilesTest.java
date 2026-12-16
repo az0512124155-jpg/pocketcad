@@ -58,13 +58,24 @@ public class DesignFilesTest {
             }
         }
         File imports = root.toFile();
-        check(DesignFiles.isDesign(working, null, app.toFile(), imports), "private design confirmed");
-        check(DesignFiles.isDesign(imported, null, app.toFile(), imports), "imported copy confirmed");
+        check(DesignFiles.isSavedFile(working, null, app.toFile(), imports), "private design confirmed");
+        check(DesignFiles.isSavedFile(imported, null, app.toFile(), imports), "imported copy confirmed");
+        for (String extension : Arrays.asList("STeP", "stl", "3mf", "glb", "dxf", "pdf", "svg", "usdz", "3dm", "obj", "png")) {
+            File export = Files.write(app.resolve("חלק." + extension), bytes).toFile();
+            check(DesignFiles.isSavedFile(export, app.toFile(), root.toFile(), imports)
+                    && !DesignFiles.canOpen(export.getName()), "confirmed single export " + extension);
+        }
+        for (String name : Arrays.asList("session.ron", "backup.sc.tmp", "model.sdf", "part.urdf", ".private.sc")) {
+            File excluded = Files.write(app.resolve(name), bytes).toFile();
+            check(!DesignFiles.isSavedFile(excluded, null, app.toFile(), imports), "excluded receipt " + name);
+        }
+        File stray = Files.write(imported.toPath().resolveSibling("mesh.stl"), bytes).toFile();
+        check(!DesignFiles.isSavedFile(stray, null, app.toFile(), imports), "no export from an imported project folder");
         Path elsewhere = Files.createDirectory(root.resolve("other"));
         File unrelated = Files.write(elsewhere.resolve("unrelated.sc"), bytes).toFile();
-        check(!DesignFiles.isDesign(unrelated, null, app.toFile(), imports), "unrelated file excluded");
+        check(!DesignFiles.isSavedFile(unrelated, null, app.toFile(), imports), "unrelated file excluded");
         File empty = Files.createFile(app.resolve("empty.sc")).toFile();
-        check(!DesignFiles.isDesign(empty, null, app.toFile(), imports), "empty save excluded");
+        check(!DesignFiles.isSavedFile(empty, null, app.toFile(), imports), "empty save excluded");
         try {
             DesignFiles.copyVerified(empty, new TestDestination("ready"));
             throw new AssertionError("A zero byte save cannot be published");
@@ -107,6 +118,19 @@ public class DesignFilesTest {
             check(DesignFiles.list(null,folder).size()==3, "unfinished file hidden");
             Files.write(root.resolve("model.stl"),new byte[]{1,2,3});
             check(DesignFiles.list(folder).size()==4,"exports and projects");
+            Files.createFile(root.resolve("incomplete.sc"));
+            Files.write(root.resolve(".partial.sc"), new byte[]{0});
+            File unit = Files.write(root.resolve("זרוע דגם 12.sc"), new byte[]{1}).toFile();
+            File accent = Files.write(root.resolve("Équerre.stEP"), new byte[]{2}).toFile();
+            List<DesignFiles.Saved> all = DesignFiles.list(folder);
+            check(all.size()==6, "empty and hidden local files omitted");
+            check(DesignFiles.filter(all, "   ") == all, "clear restores original list");
+            check(DesignFiles.filter(all, "לא קיים").isEmpty(), "missing name has no result");
+            check(DesignFiles.filter(all, "12  זרוע").get(0).file.equals(unit), "mixed direction words in any order");
+            check(DesignFiles.filter(all, "e\u0301Q STEP").get(0).file.equals(accent), "unicode normalization and case");
+            check(DesignFiles.filter(all, "StL").get(0).file.getName().equals("model.stl"), "filter by file type");
+            List<DesignFiles.Saved> both = DesignFiles.filter(all, "שעון");
+            check(both.size()==2 && !both.get(0).file.equals(both.get(1).file), "distinct sources with the same visible name");
             DesignFiles.Answer channel = new DesignFiles.Answer();
             channel.set("");
             check("".equals(channel.take()) && channel.take()==null, "cancel consumed once");

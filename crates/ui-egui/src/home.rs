@@ -788,6 +788,8 @@ enum FileAction {
     ShowInFolder(usize),
     #[cfg(target_os = "android")]
     SavedFiles,
+    #[cfg(target_os = "android")]
+    CopySaved(usize),
     Sample(usize),
 }
 
@@ -1071,6 +1073,10 @@ fn start_body(app: &SolveApp, touch: bool) -> start_page::Start<'_, FileAction> 
         actions_title: if touch { tr!(app, "home.actions_touch").into() } else { app.tr_label("New").into() },
         actions: start_page::Tiles { grid: "home_new", tiles },
         recent_title: tr!(app, "home.recent").into(),
+        #[cfg(target_os = "android")]
+        saved_files: app.services.saved_files.as_ref().map(|_| (tr!(app, "home.saved_files").into(), FileAction::SavedFiles)),
+        #[cfg(not(target_os = "android"))]
+        saved_files: None,
         recent_empty: tr!(app, "home.recent_empty").into(),
         recent,
         samples_title: tr!(app, "home.samples").into(),
@@ -1100,6 +1106,14 @@ fn recent_entry<'a>(app: &'a SolveApp, index: usize, path: &'a str) -> start_pag
         friendly_path(path).into()
     };
     let mut menu = vec![(crate::ui_kit::Item::action("forget", app.tr_label("Remove from list"), "delete"), FileAction::ForgetRecent(index))];
+    #[cfg(target_os = "android")]
+    if !missing
+        && app.services.file_written.is_some()
+        && crate::android_working_name(path).is_some()
+        && (solidcraft_engine::io::is_design_path(path) || solidcraft_engine::io::is_drawing_path(path))
+    {
+        menu.insert(0, (crate::ui_kit::Item::action("copy_saved", tr!(app, "home.copy_saved"), "save"), FileAction::CopySaved(index)));
+    }
     if !cfg!(target_arch = "wasm32") && (!cfg!(target_os = "android") || app.services.show_in_folder.is_some()) {
         menu.push((crate::ui_kit::Item::action("folder", app.tr_label("Show in folder"), "folder"), FileAction::ShowInFolder(index)));
     }
@@ -1367,6 +1381,12 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, action: FileAction) {
         }
         #[cfg(target_os = "android")]
         FileAction::SavedFiles => app.pick_saved_file(),
+        #[cfg(target_os = "android")]
+        FileAction::CopySaved(index) => {
+            if let Some(path) = app.home.recent.get(index) {
+                crate::save_job::offer_device_copy(app, Some(path));
+            }
+        }
         FileAction::ShowInFolder(index) => {
             if let (Some(show), Some(path)) = (&app.services.show_in_folder, app.home.recent.get(index)) {
                 show(path);

@@ -780,9 +780,9 @@ pub struct Services {
     /// Show Android's app-local designs and exports for copying to a user-selected location.
     #[cfg(target_os = "android")]
     pub saved_files: Option<Box<dyn Fn() -> Option<FilePickerFuture>>>,
-    /// Offer a device copy after a user-initiated design save has actually completed.
+    /// Offer a device copy after a requested design save or export has completed.
     #[cfg(target_os = "android")]
-    pub design_saved: Option<Box<dyn Fn(&str)>>,
+    pub file_written: Option<Box<dyn Fn(&str)>>,
     /// Where the ticket server's sign-in is kept: the system keyring (the browser's storage on
     /// the web). Never a plain file.
     pub ticket_secrets: Option<std::sync::Arc<dyn agent_chat::backend::Secrets>>,
@@ -2972,7 +2972,8 @@ impl SolveApp {
                         // an earlier signature is in the file but does not cover this save.
                         let signature = v.get("signature").and_then(Value::as_object);
                         let earlier = signature.is_none() && self.session.provenance_chain.as_ref().is_some_and(|chain| !chain.records.is_empty());
-                        let shown = display_user_path(&p);
+                        let location = saved_location(self, &p);
+                        let shown = location.as_ref();
                         let saved = match signature {
                             Some(signature) => {
                                 let key = signature
@@ -6756,12 +6757,38 @@ pub fn command_label(id: &str) -> &str {
     solidcraft_engine::find_command(id).map_or(id, |c| c.label)
 }
 
+/// Only working files listed by the Android host. The app-specific storage
+/// path is not a usable location in most Android file managers.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn android_working_name(path: &str) -> Option<&str> {
+    let (base, relative) = path.rsplit_once("/files/")?;
+    let app = base.rsplit('/').next()?;
+    if app != "app.pocketcad.native" && !app.starts_with("app.pocketcad.native.") {
+        return None;
+    }
+    let name =
+        if let Some(file) = relative.strip_prefix("PocketCAD/") { file } else { relative.strip_prefix("design-imports/open-")?.split_once('/')?.1 };
+    (!name.is_empty() && !name.starts_with('.') && !name.contains('/')).then_some(name)
+}
+
+fn saved_location<'a>(_app: &SolveApp, path: &'a str) -> std::borrow::Cow<'a, str> {
+    #[cfg(target_os = "android")]
+    if let Some(name) = android_working_name(path) {
+        return format!("{} › {name}", tr!(_app, "home.saved_files")).into();
+    }
+    display_user_path(path).into()
+}
+
 /// Format a file path for user-facing notices and labels.
 ///
-/// Native OS paths are returned unchanged. Browser virtual-filesystem mount
+/// Show just the working filename on Android. Browser virtual-filesystem mount
 /// prefixes (`/disk/<id>/...`, `/opfs/...`, `/downloads/...`, `/upload/...`)
 /// are stripped so internal mount tokens never appear in save or export toasts.
 pub fn display_user_path(path: &str) -> &str {
+    #[cfg(target_os = "android")]
+    if let Some(name) = android_working_name(path) {
+        return name;
+    }
     if let Some(rest) = path.strip_prefix("/disk/")
         && let Some((id, tail)) = rest.split_once('/')
         && !id.is_empty()

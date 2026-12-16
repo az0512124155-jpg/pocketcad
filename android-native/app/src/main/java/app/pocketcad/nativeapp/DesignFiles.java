@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.*;
 
 final class DesignFiles {
@@ -37,15 +38,21 @@ final class DesignFiles {
         return name.toLowerCase(Locale.ROOT).matches(".*[.](sc|scprt|scasm|scdwg|solidcraft|json)");
     }
 
-    /** Only a finished local document can be the source of an Android copy.
+    static boolean isExport(String name) {
+        return name.toLowerCase(Locale.ROOT).matches(".*[.](step|stp|igs|iges|stl|3mf|obj|glb|usd|usda|usdc|usdz|3dm|dxf|svg|pdf|png)");
+    }
+
+    /** Only a finished local document or single-file export can start a save receipt.
      * Read from the two app save roots and the per-import directories only. */
-    static boolean isDesign(File source, File external, File internal, File imports) throws IOException {
-        if (source == null || source.getParentFile() == null || !canOpen(source.getName()) || source.isHidden()
+    static boolean isSavedFile(File source, File external, File internal, File imports) throws IOException {
+        if (source == null || source.getParentFile() == null || source.isHidden() || source.getName().startsWith(".")
+                || (!canOpen(source.getName()) && !isExport(source.getName()))
                 || !Files.isRegularFile(source.toPath(), LinkOption.NOFOLLOW_LINKS) || source.length() <= 0) return false;
         File parent = source.getCanonicalFile().getParentFile();
         if (parent == null || !parent.equals(source.getParentFile().getCanonicalFile())) return false;
         if ((external != null && parent.equals(external.getCanonicalFile())) || parent.equals(internal.getCanonicalFile())) return true;
-        return parent.getName().startsWith("open-") && imports.getCanonicalFile().equals(parent.getParentFile());
+        return canOpen(source.getName()) && parent.getName().startsWith("open-")
+                && imports.getCanonicalFile().equals(parent.getParentFile());
     }
 
     interface Destination {
@@ -116,25 +123,59 @@ final class DesignFiles {
         }
     }
 
-    static List<File> list(File... roots) {
-        List<File> files = new ArrayList<>();
+    // Resolve metadata on the IO thread once. A filtered row always keeps its own file,
+    // even if another import has exactly the same name.
+    static final class Saved {
+        final File file;
+        final long modified, bytes;
+        private final String key;
+
+        Saved(File file) {
+            this.file = file;
+            modified = file.lastModified();
+            bytes = file.length();
+            key = searchKey(file.getName());
+        }
+    }
+
+    private static String searchKey(String text) {
+        return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+
+    static List<Saved> filter(List<Saved> files, String query) {
+        String text = searchKey(query).trim();
+        if (text.isEmpty()) return files;
+        String[] words = text.split("\\s+");
+        List<Saved> matches = new ArrayList<>();
+        outer: for (Saved item : files) {
+            for (String word : words) if (!item.key.contains(word)) continue outer;
+            matches.add(item);
+        }
+        return matches;
+    }
+
+    private static void include(List<Saved> files, File file) {
+        if (file.getName().startsWith(".") || file.isHidden() || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
+        Saved entry = new Saved(file);
+        if (entry.bytes > 0) files.add(entry);
+    }
+
+    static List<Saved> list(File... roots) {
+        List<Saved> files = new ArrayList<>();
         for (File root : roots) {
             if (root == null || Files.isSymbolicLink(root.toPath())) continue;
             File[] items = root.listFiles();
             if (items == null) continue;
             for (File f : items) {
-                if (f.isHidden() || Files.isSymbolicLink(f.toPath())) continue;
-                if (f.isFile()) files.add(f);
-                else if (f.isDirectory()) {
+                if (f.isHidden() || f.getName().startsWith(".") || Files.isSymbolicLink(f.toPath())) continue;
+                if (f.isDirectory()) {
                     // Imported projects and multi-file exports use one directory per design.
                     File[] children = f.listFiles();
-                    if (children != null) for (File child : children) {
-                        if (!child.getName().startsWith(".") && !child.isHidden() && Files.isRegularFile(child.toPath(), LinkOption.NOFOLLOW_LINKS)) files.add(child);
-                    }
-                }
+                    if (children != null) for (File child : children) include(files, child);
+                } else include(files, f);
             }
         }
-        files.sort(Comparator.comparingLong(File::lastModified).reversed().thenComparing(File::getName));
+        files.sort(Comparator.comparingLong((Saved s) -> s.modified).reversed().thenComparing(s -> s.file.getName()));
         return files;
     }
 }

@@ -23,6 +23,8 @@ from zipfile import ZipFile, is_zipfile
 
 APP = "app.pocketcad.native.v61"
 OUTPUT = Path("tablet-checks")
+LOCAL = "/sdcard/Android/data/" + APP + "/files/PocketCAD/"
+PUBLIC = "/sdcard/Download/PocketCAD/"
 TARGETS = {
     "home:sample:0": (576, 705, 1192, 1041),
     "bar:home": (223, 4, 311, 92),
@@ -42,7 +44,15 @@ TARGETS = {
     "ribbon:view.ribbon_tabs_only": (2450, 118, 2538, 206),
     "home:layout": (2341, 492, 2480, 580),
     "home:saved_files": (20, 616, 476, 704),
+    "home:open_tile": (1220, 268, 1836, 436),
+    "home:recent:0:more": (2376, 1018, 2464, 1106),
+    "menu:copy_saved": (2166, 1120, 2546, 1208),
     "home:save_as": (20, 938, 476, 1026),
+    "home:export": (20, 1030, 476, 1118),
+    "home:export:step": (576, 337, 1192, 505),
+    "home:export:mesh": (1220, 337, 1836, 505),
+    # 390 x 844 points at the same density, with the rail folded.
+    "home:files": (373, 868, 593, 956),
 }
 
 
@@ -54,18 +64,21 @@ def shell(*args):
     return adb("shell", *args).decode("utf8", errors="replace").strip()
 
 
-def tree():
+def tree(system=False):
     for _ in range(4):
         data = adb("exec-out", "uiautomator", "dump", "/dev/tty")
         start = data.find(b"<hierarchy")
         end = data.find(b"</hierarchy>")
         if 0 <= start < end:
             root = ElementTree.fromstring(data[start:end + len(b"</hierarchy>")])
-            nodes = [n for n in root.iter("node") if n.get("package") == APP]
+            if system:
+                nodes = [n for n in root.iter("node") if n.get("package", "").endswith((".documentsui", ".providers.downloads.ui"))]
+            else:
+                nodes = [n for n in root.iter("node") if n.get("package") == APP]
             if nodes:
                 return nodes
         time.sleep(1)
-    raise RuntimeError("PocketCAD has no active Android UI")
+    raise RuntimeError("The system file browser did not open" if system else "PocketCAD has no active Android UI")
 
 
 def bounds(node):
@@ -77,10 +90,12 @@ def native_control(name):
         if node.get("enabled") != "true":
             return False
         text = node.get("text", "")
-        if name.endswith(".sc"):
-            return text.splitlines()[:1] == [name]
         if name.startswith("text:"):
             return text.casefold() == name[5:].casefold()
+        if name.endswith((".sc", ".step", ".stl")):
+            return text.splitlines()[:1] == [name]
+        if name.startswith("id:"):
+            return node.get("resource-id", "").endswith(":id/" + name[3:])
         return node.get("resource-id") == name
 
     # Rendering and a save worker both share the emulator CPUs. Wait for the
@@ -103,7 +118,8 @@ def tap(name):
         surface = next(n for n in tree() if n.get("resource-id") == "android:id/content")
         x, y, r, b = bounds(surface)
         min_height = 620 if name.startswith("palette:") else 1350
-        if r - x != 2560 or b - y < min_height:
+        width = 780 if name == "home:files" else 2560
+        if r - x != width or b - y < min_height:
             raise RuntimeError(f"Unexpected tablet bounds {bounds(surface)}")
         left, top, right, bottom = TARGETS[name]
         point = x + (left + right) // 2, (y if top >= 0 else b) + (top + bottom) // 2
@@ -111,7 +127,11 @@ def tap(name):
         x, y, r, b = bounds(native_control(name))
         point = (x + r) // 2, (y + b) // 2
     print("Tap", name, point)
-    shell("input", "tap", *map(str, point))
+    if name in ("home:files", "ribbon:labels"):
+        # A short stationary touch instead of back-to-back events with the same timestamp.
+        shell("input", "swipe", *map(str, point + point), "105")
+    else:
+        shell("input", "tap", *map(str, point))
     time.sleep(2)
 
 
@@ -223,7 +243,9 @@ def command_search(pid):
 def resize(pid, prefix):
     for name, width, height in [("phone", 780, 1688), ("portrait", 1600, 2560), ("tablet", 2560, 1600)]:
         shell("wm", "size", f"{width}x{height}")
-        time.sleep(4)
+        time.sleep(7)
+        if prefix == "07-editor" and name == "tablet":
+            wait_for_model()
         screen(f"{prefix}-{name}", pid, (width, height))
         if name == "phone" and prefix == "07-editor":
             check_phone_fit()
@@ -261,19 +283,76 @@ def wait_for_screen(pid):
     raise RuntimeError("No usable native surface")
 
 
-def confirm_download(pid, filename, original):
+def confirm_download(pid, filename, original, capture="20-download"):
     action = "Save a copy in Downloads › PocketCAD"
     native_control("text:" + action)
     tap("text:" + action)
-    target = "/sdcard/Download/PocketCAD/" + filename
+    native_control("text:Open Downloads")
+    shown = native_control("id:file_name").get("text")
+    if shown != filename:
+        raise RuntimeError(f"Incorrect file name in download receipt {shown!r} instead of {filename!r}")
+    target = PUBLIC + filename
     expected = hashlib.sha256(original).hexdigest()
     for _ in range(25):
         if shell("sha256sum " + shlex.quote(target) + " 2>/dev/null || echo pending").startswith(expected):
             print("Verified public download", filename, len(original), "bytes")
-            screen("20-download", pid)
+            screen(capture, pid)
             return target, expected
         time.sleep(1)
     raise RuntimeError("Cannot find a matching copy under Downloads/PocketCAD")
+
+
+def system_snapshot(name):
+    nodes = tree(system=True)
+    (OUTPUT / (name + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+    print("File browser", name, [n.get("text") for n in nodes if n.get("text")][:28])
+    return nodes
+
+
+def system_tap(node):
+    if not node.get("package", "").endswith((".documentsui", ".providers.downloads.ui")) or node.get("enabled") != "true":
+        raise RuntimeError("Expected an available Files control")
+    x, y, r, b = bounds(node)
+    shell("input", "tap", str((x+r)//2), str((y+b)//2))
+    time.sleep(3)
+
+
+def show_in_downloads(pid, filename):
+    tap("text:Open Downloads")
+    nodes = system_snapshot("20a-downloads")
+    if not any(n.get("text") == filename for n in nodes):
+        folder = next((n for n in nodes if n.get("text") == "PocketCAD"), None)
+        if folder is None:
+            raise RuntimeError("PocketCAD folder missing in Android Downloads")
+        system_tap(folder)
+        nodes = system_snapshot("20b-in-files")
+        if not any(n.get("text") == filename for n in nodes):
+            raise RuntimeError("The saved design is missing in the system file manager")
+    print("Found the saved document in Android Files", filename)
+    for _ in range(5):
+        shell("input", "keyevent", "KEYCODE_BACK")
+        time.sleep(2)
+        if any(APP in line and "mCurrentFocus=" in line for line in shell("dumpsys", "window").splitlines()):
+            native_control("text:Done")
+            screen("20c-back-to-receipt", pid)
+            return
+    raise RuntimeError("Cannot get back to the saved file")
+
+
+def wait_for_field():
+    fields = [n for n in tree() if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"]
+    if len(fields) != 1:
+        raise RuntimeError("Expected exactly one focused filename")
+    return fields[0].get("text")
+
+
+def name_copy(stem):
+    wait_for_field()
+    shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+    shell("input", "text", stem)
+    if wait_for_field() != stem:
+        raise RuntimeError("Cannot name the QA copy")
+    tap("android:id/button1")
 
 
 def restart_and_reopen(pid, title, document, download):
@@ -305,11 +384,15 @@ def edit_and_save(pid, local, previous, download):
     tap("bar:search")
     tap("palette:editor")
     line = 'solid.box%s{"length":6,"width":7,"height":8}'
-    shell("input text " + shlex.quote(line))
-    time.sleep(3)
+    adb("shell", "input text " + shlex.quote(line), timeout=240)
+    time.sleep(6)
     screen("24-edit-command", pid)
     shell("input", "keyevent", "KEYCODE_ENTER")
-    time.sleep(6)
+    for _ in range(25):
+        if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
+            break
+        time.sleep(1)
+    time.sleep(3)
     screen("25-edited", pid)
     tap("bar:action:0")
     native_control("text:Done")
@@ -329,7 +412,7 @@ def edit_and_save(pid, local, previous, download):
 
 def check_save_as(pid):
     # Use only the checked-in fixture in the clean preview created by run().
-    dest = "/sdcard/Android/data/" + APP + "/files/PocketCAD/"
+    dest = LOCAL
     title = "מארז מחשב 12.sc"
     clone = "PocketQA61.sc"
     data = json.loads(Path("tests/action_matrix/designs/pi-case.sc").read_bytes())
@@ -356,18 +439,7 @@ def check_save_as(pid):
     native_control("android:id/button1")
     screen("18-name", pid)
 
-    def field():
-        fields = [n for n in tree() if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"]
-        if len(fields) != 1:
-            raise RuntimeError("Expected exactly one focused filename")
-        return fields[0].get("text")
-
-    field()
-    shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
-    shell("input", "text", clone[:-3])
-    if field() != clone[:-3]:
-        raise RuntimeError("Cannot name the QA copy")
-    tap("android:id/button1")
+    name_copy(clone[:-3])
     for _ in range(25):
         if shell("test -s " + shlex.quote(dest + clone) + " && echo ready || echo pending") == "ready":
             break
@@ -379,13 +451,15 @@ def check_save_as(pid):
     copied = adb("exec-out", "cat " + shlex.quote(dest + clone))
     compare_design(source, copied)
     download = confirm_download(pid, clone, copied)
+    show_in_downloads(pid, clone)
+    tap("text:Done")
     reopened = restart_and_reopen(pid, clone, reference, download)
     edit_and_save(reopened, dest + clone, copied, download)
     return reopened
 
 
 def run(apk, scenario):
-    if scenario not in ("files", "views"):
+    if scenario not in ("files", "views", "exports", "locations"):
         raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
@@ -415,6 +489,14 @@ def run(apk, scenario):
         reopened_pid = file_scenario(pid)
         check_crashes(pid, reopened_pid)
         return
+    if scenario == "exports":
+        export_scenario(pid)
+        check_crashes(pid)
+        return
+    if scenario == "locations":
+        location_scenario(pid)
+        check_crashes(pid)
+        return
     original = canvas()
     tap("axis_view:-Y")
     screen("03-front", pid)
@@ -439,6 +521,119 @@ def run(apk, scenario):
     require_change(top, reset, "Home view")
     require_change(reset, canvas(), "Returning to tablet size", False)
     check_crashes(pid)
+
+
+def validate_export(ext, data):
+    if ext == "step":
+        text = data.strip()
+        if not text.startswith(b"ISO-10303-21;") or not text.endswith(b"END-ISO-10303-21;"):
+            raise RuntimeError("Invalid STEP header or trailer")
+        if b"DATA;" not in text or b"ADVANCED_FACE" not in text:
+            raise RuntimeError("Missing STEP surfaces")
+        print("STEP faces", text.count(b"ADVANCED_FACE"))
+    elif ext == "stl":
+        if len(data) < 84:
+            raise RuntimeError("Missing STL header")
+        count, = struct.unpack_from("<I", data, 80)
+        if not count or len(data) != 84 + 50 * count:
+            raise RuntimeError("Binary STL triangles missing or truncated")
+        print("Verified STL triangles", count)
+    else:
+        raise RuntimeError("No file format check for this type")
+
+
+def export_scenario(pid):
+    for ext, tile in (("step", "step"), ("stl", "mesh")):
+        tap("bar:home")
+        tap("home:export")
+        screen("30-" + ext + "-formats", pid)
+        tap("home:export:" + tile)
+        if ext == "stl":
+            time.sleep(4)
+            screen("31-mesh-options", pid)
+            shell("input", "keyevent", "KEYCODE_ENTER")
+        native_control("android:id/button1")
+        stem = "TabletPlate"
+        name_copy(stem)
+        native_control("text:Done")
+        screen("32-" + ext + "-saved", pid)
+        filename = stem + "." + ext
+        data = adb("exec-out", "cat " + shlex.quote(LOCAL + filename))
+        validate_export(ext, data)
+        confirm_download(pid, filename, data, "33-" + ext + "-download")
+        tap("text:Done")
+        time.sleep(3)
+
+
+def location_scenario(pid):
+    filename = "Sample Plate.sc"
+    tap("bar:action:0")
+    native_control("android:id/button1")
+    tap("android:id/button2")
+    if shell("test -e " + shlex.quote(LOCAL + filename) + " && echo exists || echo free") != "free":
+        raise RuntimeError("Cancelling Save As wrote a file")
+    tap("bar:action:0")
+    tap("android:id/button1")
+    native_control("text:Done")
+    tap("text:Done")
+    source = adb("exec-out", "cat " + shlex.quote(LOCAL + filename))
+    if not read_design(source)["features"]:
+        raise RuntimeError("The saved sample is empty")
+    tap("bar:home")
+    time.sleep(4)
+    tap("home:recent:0:more")
+    time.sleep(3)
+    screen("40-recent-menu", pid)
+    tap("menu:copy_saved")
+    native_control("text:Done")
+    screen("41-recent-copy", pid)
+    tap("text:Save a copy in another folder…")
+    system_snapshot("42-choose-folder")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    time.sleep(3)
+    native_control("text:Done")
+    if adb("exec-out", "cat " + shlex.quote(LOCAL + filename)) != source:
+        raise RuntimeError("Cancelling the folder picker damaged the working copy")
+    first, expected = confirm_download(pid, filename, source, "43-download")
+    tap("text:Done")
+    shell("wm", "size", "780x1688")
+    time.sleep(6)
+    screen("44-phone-recent", pid, (780, 1688))
+    tap("home:files")
+    native_control(filename)
+    screen("45-phone-files", pid, (780, 1688))
+    tap(filename)
+    native_control("text:Done")
+    screen("46-phone-location", pid, (780, 1688))
+    tap("text:Save a copy in Downloads › PocketCAD")
+    native_control("text:Open Downloads")
+    second = native_control("id:file_name").get("text", "")
+    screen("47-phone-named-copy", pid, (780, 1688))
+    if second == filename or "/" in second or not second.lower().endswith(".sc"):
+        raise RuntimeError("Duplicate did not get a separate project name")
+    for target in (first, PUBLIC + second):
+        if not shell("sha256sum " + shlex.quote(target)).startswith(expected):
+            raise RuntimeError("Both independent downloads must still exist")
+    print("Verified independent copies", filename, second)
+    tap("text:Done")
+    shell("wm", "size", "2560x1600")
+    time.sleep(6)
+    for stem in ("Alpha", "Beta", "Third"):
+        adb("push", "tests/action_matrix/designs/pi-case.sc", LOCAL + stem + ".sc")
+    tap("home:saved_files")
+    native_control("id:find_saved")
+    screen("48-saved-list", pid)
+    tap("id:search_src_text")
+    shell("input", "text", "plate")
+    time.sleep(2)
+    screen("49-filtered", pid)
+    names = [n.get("text") for n in tree() if n.get("resource-id", "").endswith(":id/file_name")]
+    if names != [filename]:
+        raise RuntimeError(f"Wrong results after filtering {names!r}")
+    tap(filename)
+    if native_control("id:file_name").get("text") != filename:
+        raise RuntimeError("Filtered selection opened a different project")
+    tap("text:Done")
 
 
 def file_scenario(pid):
