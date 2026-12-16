@@ -558,6 +558,33 @@ pub(crate) fn framing_centre(cam: Camera, bounds: &Aabb3, layout: &Layout) -> Op
     at.is_finite().then_some(at)
 }
 
+/// On tall touch screens a width-limited fit can put the model immediately
+/// under the system's edge gesture. Keep the same centre for the orbit pivot.
+#[cfg(any(target_os = "android", test))]
+fn portrait_fit_room(viewport: Rect, room: Rect) -> Rect {
+    if !viewport.is_positive() || !viewport.is_finite() || !room.is_positive() || !room.is_finite() {
+        return room;
+    }
+    // Ease in across near-square split windows and leave narrow panel gaps alone.
+    let tall = ((viewport.height() / viewport.width() - 1.0) * 4.0).clamp(0.0, 1.0);
+    let extra = (room.width() * 0.04).min(24.0).min(((room.width() - 160.0) * 0.5).max(0.0)) * tall;
+    room.shrink2(vec2(extra, 0.0))
+}
+
+#[test]
+fn portrait_fit_preserves_centre_height_and_narrow_gaps() {
+    let rect = |w, h| Rect::from_min_size(pos2(33.0, 55.0), vec2(w, h));
+    for (width, height, gap) in [(390.0, 735.0, 15.6), (800.0, 1224.0, 24.0), (1280.0, 736.0, 0.0), (160.0, 390.0, 0.0)] {
+        let room = rect(width, height);
+        let fit = portrait_fit_room(room, room);
+        assert!((room.width() - fit.width() - gap * 2.0).abs() < 0.001);
+        assert!(room.contains_rect(fit) && fit.height() == height);
+        assert!(fit.center().distance(room.center()) < 0.001);
+    }
+    let gap = rect(90.0, 340.0);
+    assert_eq!(portrait_fit_room(rect(820.0, 1250.0), gap), gap);
+}
+
 /// [`fit_bounds`] with the model filling `share` (0.1 to 1) of the room between the panels, the
 /// compass and the navigation bar instead of all of it: the Navigation preference "Home and Fit
 /// size" (#10091). The model stays clear of what covers the view at every size.
@@ -606,6 +633,8 @@ pub(crate) fn fit_bounds_sized(mut cam: Camera, bounds: &Aabb3, layout: &Layout,
     let at = framing_point(layout, hx, hy, hh);
     let half = vec2((at.x - drawable.left()).min(drawable.right() - at.x), (at.y - drawable.top()).min(drawable.bottom() - at.y));
     let room = Rect::from_center_size(at, half * 2.0);
+    #[cfg(target_os = "android")]
+    let room = portrait_fit_room(layout.viewport, room);
     if !room.is_positive() || !room.is_finite() {
         return None;
     }

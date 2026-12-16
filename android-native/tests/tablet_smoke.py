@@ -187,7 +187,7 @@ def check_phone_fit():
     image = pixels(780, 1688)
     def body_at(x):
         return sum(image[(y*780+x)*4+1] < 188 for y in range(640, 1390))
-    sides = [body_at(x) for x in (4, 775)]
+    sides = [body_at(x) for x in (4, 32, 747, 775)]
     middle = body_at(390)
     print("Plate pixels at sides and centre", sides, middle)
     if max(sides) >= 20 or middle < 35:
@@ -242,6 +242,44 @@ def command_search(pid):
     time.sleep(2)
     screen("05i-back", pid)
     require_change(before, canvas(), "Back restores canvas", False)
+
+
+def typing_scenario(pid):
+    """Compare the same visible text with batched and individual Android key presses."""
+    tap("bar:search")
+    tap("palette:editor")
+    surface = next(n for n in tree() if n.get("resource-id") == "android:id/content")
+    x, y, _, _ = bounds(surface)
+    left, top, right, bottom = TARGETS["palette:editor"]
+    def ink():
+        picture = pixels(2560, 1600)
+        return {(u, v) for v in range(y + top + 8, y + bottom - 8)
+                for u in range(x + left, x + right - 8) if picture[4 * (v * 2560 + u) + 1] < 130}
+    def text_only():
+        # The insertion cursor blinks. Keep just pixels present in two frames.
+        first = ink()
+        time.sleep(0.65)
+        return first & ink()
+    word = "extrude"
+    shell("input", "text", word)
+    time.sleep(3)
+    screen("70-typing-fast", pid)
+    time.sleep(12)
+    fast = text_only()
+    screen("71-typing-settled", pid)
+    tap("palette:clear")
+    tap("palette:editor")
+    for letter in word:
+        shell("input", "text", letter)
+        time.sleep(2)
+    time.sleep(7)
+    slow = text_only()
+    screen("72-typing-spaced", pid)
+    overlap = len(fast & slow) / max(1, len(fast | slow))
+    print("Search ink pixels", len(fast), len(slow), "overlap", overlap)
+    if not slow or max(u for u, v in slow) - left < 78 or overlap < 0.78:
+        raise RuntimeError("Fast and spaced typing did not show the same complete query")
+    print("Verified fast and spaced search input")
 
 
 def resize(pid, prefix):
@@ -487,6 +525,19 @@ def edit_and_save(pid, local, previous, download):
     shell("input", "keyevent", "KEYCODE_ENTER")
     time.sleep(6)
     screen("24a-box-preview", pid)
+    before = canvas()
+    tap("bar:action:0")
+    time.sleep(4)
+    screen("24b-preview-warning", pid)
+    require_change(before, canvas(), "Save with an unconfirmed preview shows a question")
+    shell("input", "keyevent", "KEYCODE_ENTER")
+    time.sleep(5)
+    screen("24c-return-to-tool", pid)
+    require_change(before, canvas(), "Default returns to the open tool", False)
+    if adb("exec-out", "cat " + shlex.quote(local)) != previous:
+        raise RuntimeError("Returning to the tool saved a different project")
+    if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
+        raise RuntimeError("The save question should not commit the live preview")
     shell("input", "keyevent", "KEYCODE_ENTER")
     for _ in range(25):
         if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
@@ -605,7 +656,7 @@ def compatibility_scenario(pid):
 
 
 def run(apk, scenario):
-    if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat"):
+    if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat", "typing"):
         raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
@@ -618,6 +669,8 @@ def run(apk, scenario):
         raise RuntimeError("A clean emulator is required")
     if shell("getprop", "ro.build.version.sdk") != ("29" if scenario == "compat" else "35"):
         raise RuntimeError("Unexpected Android API level")
+    print("Graphics support", [s for s in shell("pm", "list", "features").splitlines()
+                               if "vulkan" in s.lower() or "gles" in s.lower()])
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
     shell("wm", "density", "320")
@@ -640,6 +693,10 @@ def run(apk, scenario):
     tap("home:sample:0")
     wait_for_model()
     screen("02-model", pid)
+    if scenario == "typing":
+        typing_scenario(pid)
+        check_crashes(pid)
+        return
     if scenario == "compat":
         compatibility_scenario(pid)
         check_crashes(pid)

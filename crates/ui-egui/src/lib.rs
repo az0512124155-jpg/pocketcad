@@ -1178,6 +1178,8 @@ pub struct SolveApp {
     pub lock_prompts: Vec<open_elsewhere::LockPrompt>,
     /// A Save waiting for "the file changed on disk" to be answered.
     pub disk_prompt: bool,
+    #[cfg(target_os = "android")]
+    pub(crate) save_preview: Option<toolbar::SavePreview>,
     /// Update Links, Open Linked Design or Reload from file waiting for a network server to be allowed.
     pub network_prompt: Option<network_prompt::NetworkPrompt>,
     /// Designs just opened whose out-of-date links are in other folders, asking whether to load
@@ -1604,6 +1606,8 @@ impl SolveApp {
             locks: None,
             lock_prompts: Vec::new(),
             disk_prompt: false,
+            #[cfg(target_os = "android")]
+            save_preview: None,
             network_prompt: None,
             link_folders_prompt: Vec::new(),
             link_folders_held: Vec::new(),
@@ -6117,6 +6121,8 @@ impl SolveApp {
         import_options::show(self, ui.ctx());
         open_meshing::show(self, ui.ctx());
         documents::prompt(self, ui.ctx());
+        #[cfg(target_os = "android")]
+        toolbar::save_preview_prompt(self, ui.ctx());
         open_elsewhere::show(self, ui.ctx());
         network_prompt::show(self, ui.ctx());
         forms_prototype::repair_prompt(self, ui.ctx());
@@ -6774,7 +6780,7 @@ pub(crate) fn android_working_name(path: &str) -> Option<&str> {
 fn saved_location<'a>(_app: &SolveApp, path: &'a str) -> std::borrow::Cow<'a, str> {
     #[cfg(target_os = "android")]
     if let Some(name) = android_working_name(path) {
-        return format!("{} › {name}", tr!(_app, "home.saved_files")).into();
+        return format!("{name} · {} › {}", tr!(_app, "ui.home"), tr!(_app, "home.saved_files")).into();
     }
     display_user_path(path).into()
 }

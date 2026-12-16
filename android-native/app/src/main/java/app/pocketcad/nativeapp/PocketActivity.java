@@ -401,6 +401,12 @@ public class PocketActivity extends NativeActivity {
             new FileDialog(picked, dialog::show).show();
         });
         dialog.show();
+        // The system can stretch a wrap-content dialog across a tablet when
+        // the IME appears. Keep the search and its matches aligned as it opens.
+        if (dialog.getWindow() != null && getResources().getConfiguration().screenWidthDp >= 600) {
+            int width = Math.round(568 * getResources().getDisplayMetrics().density);
+            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> showDownloads());
     }
 

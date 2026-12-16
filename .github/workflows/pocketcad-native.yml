@@ -145,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [files, views, exports, locations, hebrew, compat]
+        scenario: [files, views, exports, locations, hebrew, compat, typing]
     steps:
       - uses: actions/checkout@v4
       # A screen-test-only revision can reuse a signed build with the same app
@@ -196,10 +196,15 @@ jobs:
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           adb start-server
-          emulator -avd tablet -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader \
+          gpu=(-gpu swiftshader)
+          # The API 29 image can fall back to an ES 3.0 SwiftShader window
+          # that fails EGL allocation. Exercise its Vulkan path explicitly.
+          if [[ "$DEVICE_API" == 29 ]]; then gpu=(-gpu lavapipe -feature Vulkan); fi
+          emulator -avd tablet -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim "${gpu[@]}" \
             -skin 2560x1600 -dpi-device 320 -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true' EXIT
           if ! python3 -u android-native/tests/tablet_smoke.py apk/app-debug.apk "${{ matrix.scenario }}"; then
+            adb -s emulator-5554 logcat -d -s libEGL EGL_emulation BufferQueueProducer Vulkan vulkan AndroidRuntime | tail -80 || true
             tail -60 "$RUNNER_TEMP/emulator.log"
             exit 1
           fi

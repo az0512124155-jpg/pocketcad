@@ -4850,6 +4850,18 @@ pub(crate) fn saving_to_close(app: &SolveApp) -> bool {
     app.docs.saving
 }
 
+/// Save All also visits tabs whose preview is parked with their tool.
+/// Closing and recovery have their own questions and must not be suspended here.
+#[cfg(target_os = "android")]
+pub(crate) fn has_save_preview(app: &SolveApp, all: bool) -> bool {
+    let docs = &app.docs;
+    if docs.saving || docs.closing.is_some() || docs.quitting.is_some() || docs.group.is_some() {
+        return false;
+    }
+    app.dialog.as_ref().is_some_and(|d| d.previews())
+        || (all && docs.slots.iter().flatten().any(|slot| slot.work.dialog.as_ref().is_some_and(|d| d.previews())))
+}
+
 /// Resume Close/Quit only after Save As has answered and the write succeeded.
 pub(crate) fn saved_for_close(app: &mut SolveApp) {
     // Save asks the Capture Position question first while a move isn't captured (#9736): the

@@ -1118,6 +1118,58 @@ pub(crate) fn provenance_params(app: &SolveApp) -> Value {
     params
 }
 
+/// A preview can look like part of the model but has not entered its history.
+/// Keep the open tool untouched and resume only the specific save requested.
+#[cfg(target_os = "android")]
+pub(crate) struct SavePreview {
+    owner: u64,
+    document: String,
+    all: bool,
+    resume: Box<dyn FnOnce(&mut SolveApp)>,
+}
+
+fn with_confirmed_edits(app: &mut SolveApp, _all: bool, resume: impl FnOnce(&mut SolveApp) + 'static) {
+    #[cfg(target_os = "android")]
+    if crate::documents::has_save_preview(app, _all) {
+        if app.file_picker_busy() {
+            app.set_localized_status(tr!(app, "home.save_retry").to_owned(), true);
+        } else if app.save_preview.is_none() {
+            app.save_preview =
+                Some(SavePreview { owner: app.session.uid, document: app.session.document_id.clone(), all: _all, resume: Box::new(resume) });
+        }
+        return;
+    }
+    resume(app);
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn save_preview_prompt(app: &mut SolveApp, ctx: &egui::Context) {
+    use crate::ui_kit::{Action, Confirm, Text, Tone};
+    let Some(request) = app.save_preview.take() else { return };
+    if request.owner != app.session.uid
+        || request.document != app.session.document_id
+        || app.file_picker_busy()
+        || !crate::documents::has_save_preview(app, request.all)
+    {
+        app.set_localized_status(tr!(app, "home.save_retry").to_owned(), true);
+        return;
+    }
+    let (closed, action) = Confirm::new(egui::Id::unique("sc_save_preview"), "status_warning", tr!(app, "home.preview_title"))
+        .tone(Tone::Warning)
+        .actions(tr!(app, "home.preview_save"), tr!(app, "home.preview_back"), None)
+        .selected(Action::Cancel)
+        .show(ctx, true, |ui| {
+            crate::ui_kit::text(ui, tr!(app, "home.preview_detail"), Text::Report("preview_detail", false));
+        });
+    if !closed {
+        match action {
+            Action::Ok => (request.resume)(app),
+            Action::None => app.save_preview = Some(request),
+            _ => {}
+        }
+    }
+}
+
 pub fn save(app: &mut SolveApp) {
     if app.session.forms_prototype.is_some() {
         app.set_status(tr!(app, "forms.prototype.finish_before_save").to_owned(), true);
@@ -1142,13 +1194,17 @@ pub fn save(app: &mut SolveApp) {
         app.set_status(tr!("document.read_only_save"), false);
         save_copy(app);
     } else {
-        crate::save_job::start(app, "file.save", provenance_params(app));
+        with_confirmed_edits(app, false, |app| {
+            crate::save_job::start(app, "file.save", provenance_params(app));
+        });
     }
 }
 
 /// Save every open tab that is dirty and already has a writable file path.
 pub fn save_all(app: &mut SolveApp) {
-    crate::save_job::start_all(app);
+    with_confirmed_edits(app, true, |app| {
+        crate::save_job::start_all(app);
+    });
 }
 
 pub(crate) fn save_as(app: &mut SolveApp) {
@@ -1181,7 +1237,11 @@ fn own_design_extension(app: &SolveApp) -> &'static str {
 fn save_drawing_file_as(app: &mut SolveApp, id: u64, file: &str) {
     let stem = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| app.session.save_as_name());
     let name = format!("{stem}.{}", solidcraft_engine::io::DRAWING_EXT);
-    app.pick_save(&name, &[solidcraft_engine::io::DRAWING_EXT], move |app, path| {
+    with_confirmed_edits(app, false, move |app| pick_drawing_save_path(app, id, &name));
+}
+
+fn pick_drawing_save_path(app: &mut SolveApp, id: u64, name: &str) {
+    app.pick_save(name, &[solidcraft_engine::io::DRAWING_EXT], move |app, path| {
         let Some(path) = path else { return };
         let params = json!({"path": path, "drawing": solidcraft_engine::doc::ids::encode(id)});
         match app.run("drawing.save_file", params) {
@@ -1226,7 +1286,11 @@ pub(crate) fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
         return;
     }
     let name = format!("{name}.{extension}");
-    app.pick_save(&name, &solidcraft_engine::io::formats::DESIGN_SAVE_EXTS, |app, path| {
+    with_confirmed_edits(app, false, move |app| pick_design_save_path(app, &name));
+}
+
+fn pick_design_save_path(app: &mut SolveApp, name: &str) {
+    app.pick_save(name, &solidcraft_engine::io::formats::DESIGN_SAVE_EXTS, |app, path| {
         // A save under way answers a closing tab when it ends.
         if let Some(path) = path
             && {

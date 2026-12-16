@@ -22,6 +22,8 @@ under LICENSE-BRAND: read it before any rebranding of user-visible names or icon
 ### What PocketCAD changed (keep this list current)
 | Change | Where |
 |---|---|
+| In portrait Android views, Fit adds up to 24 points of horizontal clearance for edge gestures while keeping the framing centre and manual zoom. | `crates/ui-egui/src/viewport_layout.rs` |
+| A manual Android Save, Save As or Save All with a previewable tool asks whether to return to editing or save just the confirmed model. Enter goes back to editing. Save All checks other tabs too. A pending request is tied to its design, separate from closing or recovery. | `crates/ui-egui/src/{toolbar,lib,documents}.rs`, `assets/locales/pending/pocketcad-saved-files.json` |
 | Android File puts Open and Saved files next to New Design. Copy saved version uses the active project or the current drawing file. Additional creation commands follow Export. Successful design packages offer the same copy destinations. | `crates/ui-egui/src/{toolbar,home,save_job,dialogs_package}.rs`, `crates/ui-kit/src/menu.rs` |
 | Android Saved files groups the last backup by full path. Copy previous version restores the original extension under a distinct name, without opening or replacing either file. Verified copies run independently of the list and can continue after the dialog closes. | `android-native/app/src/main/`, `android-native/tests/{DesignFilesTest.java,tablet_smoke.py}` |
 | Android passes the measured duration of a completed touch to the app. A late frame may keep a short finger tap that would otherwise time out. Drag distance, cancellation and a long press still win. | `vendor/winit/src/{event,platform_impl/android/mod}.rs`, `apps/pocketcad-android/src/{touch,lib}.rs` |
