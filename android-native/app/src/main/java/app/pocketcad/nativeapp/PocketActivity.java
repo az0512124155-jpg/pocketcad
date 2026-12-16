@@ -31,6 +31,8 @@ import java.util.concurrent.Executors;
 public class PocketActivity extends NativeActivity {
     private static final int PICK_REQUEST = 7, COPY_REQUEST = 8;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    // A slow document provider should not block Saved files or the Open picker.
+    private static final ExecutorService COPIES = Executors.newSingleThreadExecutor();
     private static final DesignFiles.Answer RESULT = new DesignFiles.Answer();
     private FileDialog pendingCopy;
 
@@ -54,10 +56,10 @@ public class PocketActivity extends NativeActivity {
                     notice(R.string.local_unverified);
                     return;
                 }
-                long length = source.length();
+                DesignFiles.Saved saved = new DesignFiles.Saved(source);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed() || pendingCopy != null) return;
-                    new FileDialog(source, length, false).show();
+                    new FileDialog(saved, null).show();
                 });
             } catch (IOException | RuntimeException failure) {
                 notice(R.string.local_unverified);
@@ -65,31 +67,53 @@ public class PocketActivity extends NativeActivity {
         });
     }
 
+    /** Help distinguish similarly named device imports from projects created in the app. */
+    private String fileDetails(DesignFiles.Saved saved, DateFormat date) {
+        String size = Formatter.formatShortFileSize(this, saved.bytes);
+        String when = date.format(new Date(saved.modified));
+        return getString(saved.imported ? R.string.import_info : R.string.file_info, size, when);
+    }
+
     /** Both entry points use the same locations. Only Saved files owns a pending Rust picker. */
     private final class FileDialog {
-        final File source;
+        final DesignFiles.Saved saved;
+        final String copyName;
         final AlertDialog dialog;
         private final TextView name, details;
-        private final Button downloads, folder;
+        private final Button downloads, folder, previous;
         private final View progress;
+        private final boolean canOpen;
 
-        FileDialog(File source, long bytes, boolean fromPicker) {
-            this.source = source;
+        FileDialog(DesignFiles.Saved saved, Runnable back) {
+            boolean fromPicker = back != null;
+            this.saved = saved;
+            copyName = saved.copyName(getString(R.string.previous_version));
+            canOpen = fromPicker && saved.original == null && DesignFiles.canOpen(saved.file.getName());
             View panel = getLayoutInflater().inflate(R.layout.file_location, null);
             name = panel.findViewById(R.id.file_name);
             details = panel.findViewById(R.id.file_details);
             downloads = panel.findViewById(R.id.copy_downloads);
             folder = panel.findViewById(R.id.copy_folder);
+            previous = panel.findViewById(R.id.copy_previous);
             progress = panel.findViewById(R.id.copy_progress);
-            name.setText(source.getName());
-            details.setText(getString(R.string.location, Formatter.formatShortFileSize(PocketActivity.this, bytes)));
+            name.setText(copyName);
+            DateFormat date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM);
+            details.setText(getString(saved.original == null ? R.string.location : R.string.previous_info,
+                    fileDetails(saved, date)));
             AlertDialog.Builder builder = new AlertDialog.Builder(PocketActivity.this)
-                    .setTitle(fromPicker ? R.string.files_title : R.string.saved_local)
+                    .setTitle(saved.original != null ? R.string.previous_version
+                            : (fromPicker ? R.string.files_title : R.string.saved_local))
                     .setView(panel)
                     .setNegativeButton(R.string.done, (d, which) -> { if (fromPicker) complete(""); })
-                    .setOnCancelListener(d -> { if (fromPicker) complete(""); });
-            if (fromPicker && DesignFiles.canOpen(source.getName())) {
-                builder.setPositiveButton(R.string.open_design, (d, which) -> complete(source.getAbsolutePath()));
+                    .setOnCancelListener(d -> {
+                        // Back from a file returns to the existing, filtered list.
+                        // Done explicitly leaves the picker, as does backgrounding a copy.
+                        if (!fromPicker) return;
+                        if (isFinishing() || isDestroyed() || progress.getVisibility() == View.VISIBLE) complete("");
+                        else back.run();
+                    });
+            if (canOpen) {
+                builder.setPositiveButton(R.string.open_design, (d, which) -> complete(saved.file.getAbsolutePath()));
             }
             dialog = builder.create();
             downloads.setOnClickListener(v -> {
@@ -97,6 +121,13 @@ public class PocketActivity extends NativeActivity {
                 saveDownload(this);
             });
             folder.setOnClickListener(v -> chooseDestination(this));
+            if (fromPicker && saved.previous != null) {
+                previous.setVisibility(View.VISIBLE);
+                previous.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    new FileDialog(saved.previous, this::show).show();
+                });
+            }
         }
 
         void show() { dialog.show(); }
@@ -106,25 +137,35 @@ public class PocketActivity extends NativeActivity {
             downloads.setVisibility(View.GONE);
             folder.setVisibility(View.GONE);
             progress.setVisibility(View.VISIBLE);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
-            dialog.setCancelable(false);
+            previous.setVisibility(View.GONE);
+            Button open = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (open != null) open.setVisibility(View.GONE);
+            Button done = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (done != null) done.setText(R.string.keep_copying);
         }
 
         void finished(boolean success, boolean download, String finalName) {
             runOnUiThread(() -> {
-                if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
-                dialog.setCancelable(true);
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                int location = download ? R.string.download_ok : R.string.copy_ok;
+                if (!dialog.isShowing() || isFinishing() || isDestroyed()) {
+                    String text = getString(success ? location : R.string.copy_failed);
+                    if (success && finalName != null && !finalName.isEmpty()) text += "\n" + finalName;
+                    Toast.makeText(getApplicationContext(), text, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Button done = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+                if (done != null) done.setText(R.string.done);
                 progress.setVisibility(View.GONE);
                 if (!success) {
                     details.setText(R.string.copy_failed);
                     downloads.setVisibility(View.VISIBLE);
                     folder.setVisibility(View.VISIBLE);
+                    if (saved.previous != null) previous.setVisibility(View.VISIBLE);
+                    Button open = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                    if (canOpen && open != null) open.setVisibility(View.VISIBLE);
                     return;
                 }
-                dialog.setTitle(download ? R.string.download_ok : R.string.copy_ok);
+                dialog.setTitle(location);
                 // A provider can add a number on collision. Show only its actual returned name.
                 if (finalName == null || finalName.isEmpty()) name.setVisibility(View.GONE);
                 else name.setText(finalName);
@@ -138,9 +179,9 @@ public class PocketActivity extends NativeActivity {
         }
     }
 
-    private void copyTo(File source, Uri uri) throws IOException {
+    private void copyTo(DesignFiles.Saved saved, Uri uri) throws IOException {
         ContentResolver resolver = getContentResolver();
-        DesignFiles.copyVerified(source, new DesignFiles.Destination() {
+        DesignFiles.copyVerified(saved, new DesignFiles.Destination() {
             @Override public OutputStream write() throws IOException {
                 return resolver.openOutputStream(uri, "wt");
             }
@@ -153,25 +194,37 @@ public class PocketActivity extends NativeActivity {
     /** Insert a new download. Only publish it after read-back, and never
      * replace an existing document or delete a user-selected URI. */
     private void saveDownload(FileDialog receipt) {
-        IO.execute(() -> {
-            File source = receipt.source;
+        COPIES.execute(() -> {
             ContentResolver resolver = getContentResolver();
             Uri created = null;
             boolean published = false;
             try {
                 ContentValues values = new ContentValues();
-                values.put(MediaStore.MediaColumns.DISPLAY_NAME, source.getName());
+                String folder = Environment.DIRECTORY_DOWNLOADS + "/PocketCAD/";
+                String proposed = availableDownloadName(resolver, folder, receipt.copyName);
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, proposed);
                 values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
-                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PocketCAD/");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
                 values.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 created = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (created == null) throw new IOException("Cannot create a download");
-                copyTo(source, created);
+                copyTo(receipt.saved, created);
                 values.clear();
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0);
                 if (resolver.update(created, values, null, null) != 1) throw new IOException("Cannot publish a download");
                 published = true;
-                receipt.finished(true, true, displayName(created));
+                String actual = displayName(created);
+                // Another app's files may be invisible to our scoped query. If
+                // Android has numbered the suffix, rename only our new row.
+                for (int i = 0; i < 3 && actual != null && !DesignFiles.sameExtension(proposed, actual); i++) {
+                    String corrected = DesignFiles.importName(actual);
+                    if (corrected.equals(actual)) corrected = DesignFiles.numbered(proposed, i + 1);
+                    values.clear();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, corrected);
+                    if (resolver.update(created, values, null, null) != 1) break;
+                    actual = displayName(created);
+                }
+                receipt.finished(DesignFiles.sameExtension(proposed, actual), true, actual);
             } catch (IOException | RuntimeException failure) {
                 receipt.finished(false, true, null);
             } finally {
@@ -181,6 +234,18 @@ public class PocketActivity extends NativeActivity {
                 }
             }
         });
+    }
+
+    private String availableDownloadName(ContentResolver resolver, String folder, String name) throws IOException {
+        String column = MediaStore.MediaColumns.DISPLAY_NAME;
+        java.util.Set<String> used = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        try (Cursor cursor = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[]{column}, MediaStore.MediaColumns.RELATIVE_PATH + " = ?", new String[]{folder}, null)) {
+            if (cursor != null) {
+                while (cursor.moveToNext()) if (!cursor.isNull(0)) used.add(cursor.getString(0));
+            }
+        } catch (RuntimeException ignored) { /* Still insert a new row and check its actual name. */ }
+        return DesignFiles.freeName(name, used);
     }
 
     /** Keep format selection in the CAD tool and replace only the editable base name. */
@@ -257,7 +322,7 @@ public class PocketActivity extends NativeActivity {
     }
 
     private String importDocument(Uri uri) throws IOException {
-        String name = displayName(uri);
+        String name = DesignFiles.importName(displayName(uri));
         // Editable project sources must survive Android clearing its cache.
         boolean project = DesignFiles.canOpen(DesignFiles.clean(name));
         File parent = project ? imports() : new File(getCacheDir(), "picked");
@@ -306,9 +371,8 @@ public class PocketActivity extends NativeActivity {
                 DesignFiles.Saved entry = getItem(position);
                 TextView name = row.findViewById(R.id.file_name);
                 TextView details = row.findViewById(R.id.file_details);
-                name.setText(entry.file.getName());
-                details.setText(Formatter.formatShortFileSize(PocketActivity.this, entry.bytes)
-                        + "  ·  " + date.format(new Date(entry.modified)));
+                name.setText(entry.copyName(getString(R.string.previous_version)));
+                details.setText(fileDetails(entry, date));
                 return row;
             }
             @Override public boolean onQueryTextChange(String text) {
@@ -332,8 +396,9 @@ public class PocketActivity extends NativeActivity {
                 .setNegativeButton(android.R.string.cancel, (d, which) -> complete("")).create();
         list.setOnItemClickListener((parent, row, index, id) -> {
             DesignFiles.Saved picked = rows.getItem(index);
+            search.clearFocus();
             dialog.dismiss();
-            new FileDialog(picked.file, picked.bytes, true).show();
+            new FileDialog(picked, dialog::show).show();
         });
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> showDownloads());
@@ -344,7 +409,7 @@ public class PocketActivity extends NativeActivity {
         pendingCopy = receipt;
         try {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, receipt.source.getName());
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, receipt.copyName);
             startActivityForResult(intent,COPY_REQUEST);
         } catch (RuntimeException failure) {
             pendingCopy = null;
@@ -375,9 +440,9 @@ public class PocketActivity extends NativeActivity {
             }
             if (uri == null) return; // The receipt stays open with both choices.
             receipt.copying();
-            IO.execute(() -> {
+            COPIES.execute(() -> {
                 try {
-                    copyTo(receipt.source, uri);
+                    copyTo(receipt.saved, uri);
                     receipt.finished(true, false, displayName(uri));
                 } catch (IOException | RuntimeException failure) {
                     receipt.finished(false, false, null);

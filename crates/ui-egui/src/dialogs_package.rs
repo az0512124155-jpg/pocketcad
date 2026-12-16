@@ -61,6 +61,8 @@ pub fn run(app: &mut SolveApp, f: &Package) -> Result<(), String> {
         let Some(path) = path else { return };
         if let Ok(r) = app.run("file.package", params(&form, &path)) {
             report(app, &path, &r);
+            #[cfg(target_os = "android")]
+            crate::save_job::offer_device_copy(app, Some(&path));
         }
     });
     Ok(())

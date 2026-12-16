@@ -132,7 +132,7 @@ jobs:
           retention-days: 14
 
   tablet-smoke:
-    name: Android 15 tablet and phone (${{ matrix.scenario }})
+    name: Android ${{ matrix.scenario == 'compat' && '10' || '15' }} tablet and phone (${{ matrix.scenario }})
     needs: native-apk
     if: >-
       always() && !cancelled() && github.ref == 'refs/heads/tablet-v6' && !inputs.tester_tools &&
@@ -145,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [files, views, exports, locations]
+        scenario: [files, views, exports, locations, hebrew, compat]
     steps:
       - uses: actions/checkout@v4
       # A screen-test-only revision can reuse a signed build with the same app
@@ -177,10 +177,12 @@ jobs:
           distribution: temurin
           java-version: 17
       - name: Start a clean tablet and exercise the signed APK
+        env:
+          DEVICE_API: ${{ matrix.scenario == 'compat' && '29' || '35' }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          image="system-images;android-35;google_apis;x86_64"
+          image="system-images;android-$DEVICE_API;google_apis;x86_64"
           sdkmanager --install "emulator" "platform-tools" "$image"
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -188,7 +190,7 @@ jobs:
           echo no | avdmanager create avd --force -n tablet -k "$image" -p "$ANDROID_AVD_HOME/tablet.avd"
           test -s "$ANDROID_AVD_HOME/tablet.avd/config.ini"
           if [[ ! -s "$ANDROID_AVD_HOME/tablet.ini" ]]; then
-            printf 'avd.ini.encoding=UTF-8\npath=%s/tablet.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/tablet.ini"
+            printf 'avd.ini.encoding=UTF-8\npath=%s/tablet.avd\ntarget=android-%s\n' "$ANDROID_AVD_HOME" "$DEVICE_API" > "$ANDROID_AVD_HOME/tablet.ini"
           fi
           emulator -list-avds | grep -Fx tablet
           sudo chgrp "$(id -gn)" /dev/kvm

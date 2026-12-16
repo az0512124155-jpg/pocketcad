@@ -65,5 +65,17 @@
             android:textSize="16sp"
             android:textColor="?android:attr/colorAccent"
             android:text="@string/copy_folder" />
+        <Button
+            android:id="@+id/copy_previous"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:paddingVertical="12dp"
+            android:visibility="gone"
+            android:textAllCaps="false"
+            android:textSize="16sp"
+            android:textColor="?android:attr/colorAccent"
+            android:text="@string/previous_action" />
     </LinearLayout>
 </ScrollView>

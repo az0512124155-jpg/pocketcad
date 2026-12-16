@@ -1107,11 +1107,7 @@ fn recent_entry<'a>(app: &'a SolveApp, index: usize, path: &'a str) -> start_pag
     };
     let mut menu = vec![(crate::ui_kit::Item::action("forget", app.tr_label("Remove from list"), "delete"), FileAction::ForgetRecent(index))];
     #[cfg(target_os = "android")]
-    if !missing
-        && app.services.file_written.is_some()
-        && crate::android_working_name(path).is_some()
-        && (solidcraft_engine::io::is_design_path(path) || solidcraft_engine::io::is_drawing_path(path))
-    {
+    if !missing && crate::save_job::has_saved_design(app, path) {
         menu.insert(0, (crate::ui_kit::Item::action("copy_saved", tr!(app, "home.copy_saved"), "save"), FileAction::CopySaved(index)));
     }
     if !cfg!(target_arch = "wasm32") && (!cfg!(target_os = "android") || app.services.show_in_folder.is_some()) {

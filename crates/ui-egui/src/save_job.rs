@@ -206,6 +206,13 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
 }
 
 #[cfg(target_os = "android")]
+pub(crate) fn has_saved_design(app: &SolveApp, path: &str) -> bool {
+    app.services.file_written.is_some()
+        && crate::android_working_name(path).is_some()
+        && (solidcraft_engine::io::is_design_path(path) || solidcraft_engine::io::is_drawing_path(path))
+}
+
+#[cfg(target_os = "android")]
 pub(crate) fn offer_device_copy(app: &SolveApp, path: Option<&str>) {
     if let (Some(notify), Some(path)) = (&app.services.file_written, path.filter(|path| !path.is_empty())) {
         notify(path);

@@ -9,6 +9,12 @@
     <string name="saved_local">Saved in PocketCAD</string>
     <string name="copy_downloads">Save a copy in Downloads › PocketCAD</string>
     <string name="copy_folder">Save a copy in another folder…</string>
+    <string name="previous_action">Copy previous version…</string>
+    <string name="previous_version">Previous version</string>
+    <string name="file_info">%1$s · %2$s</string>
+    <string name="import_info">Imported copy · %1$s · %2$s</string>
+    <string name="previous_info">%1$s\nSave this version as a separate file. Your current project stays as it is.</string>
+    <string name="keep_copying">Continue in background</string>
     <string name="done">Done</string>
     <string name="download_ok">Saved in Downloads › PocketCAD</string>
     <string name="local_unverified">Cannot confirm the save. Check Saved files before closing the design.</string>
@@ -17,7 +23,7 @@
     <string name="save_action">Save</string>
     <string name="invalid_name">Enter a shorter, non-empty file name.</string>
     <string name="local_hint">Save in PocketCAD first, then choose Downloads or another folder. Duplicate names get a number.</string>
-    <string name="location">Home › Saved files · %1$s</string>
+    <string name="location">Home › Saved files\n%1$s</string>
     <string name="copy_progress">Copying and checking the file…</string>
     <string name="show_downloads">Open Downloads</string>
     <string name="downloads_hint">Open Files, then Downloads › PocketCAD.</string>

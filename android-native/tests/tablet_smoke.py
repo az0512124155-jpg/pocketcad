@@ -1,4 +1,4 @@
-"""End-to-end checks on a disposable Android 15 emulator in Actions.
+"""End-to-end checks on disposable Android 10 and 15 emulators in Actions.
 
 The Android view tree exposes a single drawing surface for the Rust interface.
 The target rectangles below are a snapshot of the egui widget registry at the
@@ -28,6 +28,9 @@ PUBLIC = "/sdcard/Download/PocketCAD/"
 TARGETS = {
     "home:sample:0": (576, 705, 1192, 1041),
     "bar:home": (223, 4, 311, 92),
+    "bar:file": (329, 4, 417, 92),
+    "file:saved_files": (343, 370, 723, 458),
+    "file:copy_saved": (343, 744, 723, 832),
     "bar:action:0": (425, 4, 513, 92),
     "bar:search": (2078, 4, 2360, 92),
     "palette:editor": (840, 112, 1688, 208),
@@ -168,7 +171,8 @@ def wait_for_model():
     for _ in range(24):
         time.sleep(2)
         frame = canvas()
-        if last and sum(v < 188 for v in frame) > 1300 and sum(abs(a-b) > 9 for a, b in zip(last, frame)) < 40:
+        if (last and sum(15 < v < 188 for v in frame) > 1300 and sum(v > 215 for v in frame) > 2000
+                and sum(abs(a-b) > 9 for a, b in zip(last, frame)) < 40):
             stable += 1
             if stable == 3:
                 return
@@ -243,7 +247,18 @@ def command_search(pid):
 def resize(pid, prefix):
     for name, width, height in [("phone", 780, 1688), ("portrait", 1600, 2560), ("tablet", 2560, 1600)]:
         shell("wm", "size", f"{width}x{height}")
-        time.sleep(7)
+        # Rotation can leave the new surface blank for more than seven
+        # seconds. Check the light workspace in the requested size first.
+        time.sleep(3)
+        for _ in range(20):
+            time.sleep(2)
+            frame = pixels(width, height)
+            if sum(frame[(y * width + x) * 4 + 1] > 215 for x in range(width//10, width, width//10)
+                   for y in range(height//10, height, height//10)) >= 25:
+                break
+        else:
+            raise RuntimeError(f"The {name} surface remained blank after resizing")
+        time.sleep(3)
         if prefix == "07-editor" and name == "tablet":
             wait_for_model()
         screen(f"{prefix}-{name}", pid, (width, height))
@@ -339,6 +354,85 @@ def show_in_downloads(pid, filename):
     raise RuntimeError("Cannot get back to the saved file")
 
 
+def pick_public_document(filename):
+    """Choose the downloaded document through Files, using only visible system nodes."""
+    nodes = system_snapshot("56-open-external")
+    for attempt in range(5):
+        def named(label):
+            return next((n for n in nodes if n.get("enabled") == "true" and n.get("text") == label), None)
+
+        file = named(filename)
+        if file is not None:
+            system_tap(file)
+            return
+        folder = named("PocketCAD")
+        if folder is not None:
+            system_tap(folder)
+        else:
+            downloads = named("Downloads")
+            if downloads is not None:
+                system_tap(downloads)
+            else:
+                drawer = next((n for n in nodes if n.get("content-desc", "").lower() in
+                               ("show roots", "show navigation drawer", "open navigation drawer")), None)
+                if drawer is None:
+                    print("Files actions", [n.get("content-desc") for n in nodes if n.get("content-desc")])
+                    raise RuntimeError("No system navigation to Downloads")
+                system_tap(drawer)
+        nodes = system_snapshot(f"56b-open-{attempt}")
+    raise RuntimeError("Could not select downloaded file in Android Files")
+
+
+def hebrew_scenario(pid):
+    # Only this test app on a disposable emulator uses Hebrew. Files stays in English.
+    name = "מארז מחשב 12.sc"
+    document = json.loads(Path("tests/action_matrix/designs/pi-case.sc").read_bytes())
+    document["name"] = name[:-3]
+    original = json.dumps(document, ensure_ascii=False, indent=2).encode()
+    sample = OUTPUT / "source.sc"
+    sample.write_bytes(original)
+    shell("mkdir -p " + shlex.quote(LOCAL))
+    adb("push", str(sample), LOCAL + name)
+    sample.unlink()
+    tap("home:saved_files")
+    native_control("text:קבצים שמורים")
+    screen("50-hebrew-list", pid)
+    tap(name)
+    native_control("text:פתיחה")
+    screen("51-hebrew-actions", pid)
+    tap("text:שמירת עותק בתיקיית PocketCAD בהורדות")
+    native_control("text:פתיחת ההורדות")
+    if native_control("id:file_name").get("text") != name:
+        raise RuntimeError("The receipt changed a Hebrew filename")
+    screen("52-hebrew-download", pid)
+    tap("text:סיום")
+    target = PUBLIC + name
+    if adb("exec-out", "cat " + shlex.quote(target)) != original:
+        raise RuntimeError("The Hebrew download is missing or different")
+    tap("home:open_tile")
+    pick_public_document(name)
+    wait_for_model()
+    screen("57-opened-download", pid)
+    imports = shell("run-as", APP, "find", "files/design-imports", "-type", "f").splitlines()
+    paths = [p for p in imports if p.startswith("files/design-imports/open-") and p.endswith("/" + name)]
+    if len(paths) != 1:
+        raise RuntimeError("Expected one working file from the Downloads picker")
+    data = adb("exec-out", "run-as " + APP + " cat " + shlex.quote(paths[0]))
+    if data != original:
+        raise RuntimeError("Imported document did not match the downloaded design")
+    tap("bar:action:0")
+    native_control("text:נשמר ב־PocketCAD")
+    if "עותק מיובא" not in native_control("id:file_details").get("text", ""):
+        raise RuntimeError("The import was not distinguished from the original project")
+    screen("58-hebrew-resaved", pid)
+    tap("text:סיום")
+    saved = adb("exec-out", "run-as " + APP + " cat " + shlex.quote(paths[0]))
+    compare_design(original, saved)
+    if adb("exec-out", "cat " + shlex.quote(target)) != original:
+        raise RuntimeError("Opening and saving the download changed the external document")
+    print("Verified Hebrew filename, Android Files selection, working copy and independent download")
+
+
 def wait_for_field():
     fields = [n for n in tree() if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"]
     if len(fields) != 1:
@@ -383,15 +477,23 @@ def edit_and_save(pid, local, previous, download):
     # document. The download is a snapshot and must not be silently replaced.
     tap("bar:search")
     tap("palette:editor")
-    line = 'solid.box%s{"length":6,"width":7,"height":8}'
-    adb("shell", "input text " + shlex.quote(line), timeout=240)
+    # Search for the visible Box tool. Commit its preview in the same
+    # way as a keyboard user and check that the command actually ran.
+    for key in "box":
+        shell("input", "text", key)
+        time.sleep(1.5)
     time.sleep(6)
     screen("24-edit-command", pid)
+    shell("input", "keyevent", "KEYCODE_ENTER")
+    time.sleep(6)
+    screen("24a-box-preview", pid)
     shell("input", "keyevent", "KEYCODE_ENTER")
     for _ in range(25):
         if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
             break
         time.sleep(1)
+    else:
+        raise RuntimeError("Box preview was not committed before saving")
     time.sleep(3)
     screen("25-edited", pid)
     tap("bar:action:0")
@@ -399,7 +501,8 @@ def edit_and_save(pid, local, previous, download):
     screen("26-resaved", pid)
     tap("text:Done")
     old = read_design(previous)
-    current = read_design(adb("exec-out", "cat " + shlex.quote(local)))
+    working = adb("exec-out", "cat " + shlex.quote(local))
+    current = read_design(working)
     if len(current["features"]) != len(old["features"]) + 1:
         raise RuntimeError("Normal Save did not persist the additional feature")
     current["features"].pop()
@@ -408,6 +511,25 @@ def edit_and_save(pid, local, previous, download):
     if not shell("sha256sum " + shlex.quote(path)).startswith(expected):
         raise RuntimeError("Saving the working version changed the published download")
     print("Verified saved edit and independent download")
+    if adb("exec-out", "cat " + shlex.quote(local + ".bak")) != previous:
+        raise RuntimeError("Previous version does not match the pre-edit document")
+    title = Path(local).name
+    tap("bar:home")
+    tap("home:saved_files")
+    tap(title)
+    native_control("id:copy_previous")
+    screen("27-versions", pid)
+    tap("id:copy_previous")
+    native_control("text:Previous version")
+    if any(n.get("text", "").casefold() == "open" for n in tree()):
+        raise RuntimeError("A backup must not be opened as the working file")
+    screen("28-previous-version", pid)
+    confirm_download(pid, "Previous version - " + title, previous, "29-previous-copy")
+    tap("text:Done")
+    for name, data in ((local, working), (local + ".bak", previous), (path, previous)):
+        if adb("exec-out", "cat " + shlex.quote(name)) != data:
+            raise RuntimeError("Retrieving an old version modified an existing file")
+    print("Verified copying the pre-edit version without replacing another file")
 
 
 def check_save_as(pid):
@@ -458,8 +580,32 @@ def check_save_as(pid):
     return reopened
 
 
+def compatibility_scenario(pid):
+    # Oldest supported Android release. Exercise public storage through the
+    # actual permission-free Download collection and Android's file manager.
+    filename = "Sample Plate.sc"
+    tap("bar:action:0")
+    native_control("android:id/button1")
+    screen("60-legacy-name", pid)
+    tap("android:id/button1")
+    native_control("text:Done")
+    screen("61-legacy-save", pid)
+    working = adb("exec-out", "cat " + shlex.quote(LOCAL + filename))
+    if not read_design(working)["features"]:
+        raise RuntimeError("Legacy device saved an empty model")
+    confirm_download(pid, filename, working, "62-legacy-copy")
+    show_in_downloads(pid, filename)
+    tap("text:Done")
+    tap("bar:file")
+    tap("file:saved_files")
+    native_control(filename)
+    screen("63-legacy-list", pid)
+    tap("android:id/button2")
+    print("Verified the saved project on Android 10")
+
+
 def run(apk, scenario):
-    if scenario not in ("files", "views", "exports", "locations"):
+    if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat"):
         raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
@@ -470,11 +616,16 @@ def run(apk, scenario):
         raise RuntimeError("Android did not finish booting")
     if shell("getprop", "ro.kernel.qemu") != "1" or shell("pm", "list", "packages", APP):
         raise RuntimeError("A clean emulator is required")
+    if shell("getprop", "ro.build.version.sdk") != ("29" if scenario == "compat" else "35"):
+        raise RuntimeError("Unexpected Android API level")
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
     shell("wm", "density", "320")
     shell("wm", "size", "2560x1600")
     print(adb("install", "--no-streaming", apk, timeout=180).decode())
+    if scenario == "hebrew":
+        shell("cmd", "locale", "set-app-locales", APP, "--locales", "he-IL")
+        print(shell("cmd", "locale", "get-app-locales", APP))
     print(shell("am", "start", "-W", "-n", APP + "/app.pocketcad.nativeapp.PocketActivity"))
     pid = shell("pidof", APP)
     wait_for_screen(pid)
@@ -482,9 +633,17 @@ def run(apk, scenario):
     tap("bar:home")
     time.sleep(7)
     screen("01-home", pid)
+    if scenario == "hebrew":
+        hebrew_scenario(pid)
+        check_crashes(pid)
+        return
     tap("home:sample:0")
     wait_for_model()
     screen("02-model", pid)
+    if scenario == "compat":
+        compatibility_scenario(pid)
+        check_crashes(pid)
+        return
     if scenario == "files":
         reopened_pid = file_scenario(pid)
         check_crashes(pid, reopened_pid)
@@ -565,6 +724,31 @@ def export_scenario(pid):
         time.sleep(3)
 
 
+def copy_through_files(pid, filename, source):
+    # In the clean emulator DocumentsUI defaults to the Downloads root.
+    # A separate copy there exercises the real ACTION_CREATE_DOCUMENT result.
+    other = "/sdcard/Download/" + filename
+    if shell("test -e " + shlex.quote(other) + " && echo exists || echo free") != "free":
+        raise RuntimeError("The system Save destination is occupied")
+    tap("id:copy_folder")
+    nodes = system_snapshot("49a-save-document")
+    fields = [n for n in nodes if n.get("class") == "android.widget.EditText"]
+    if len(fields) != 1 or fields[0].get("text") != filename:
+        raise RuntimeError("System picker did not receive the suggested filename")
+    buttons = [n for n in nodes if n.get("text", "").casefold() == "save" and n.get("enabled") == "true"]
+    if len(buttons) != 1:
+        raise RuntimeError("No unique system Save button")
+    system_tap(buttons[0])
+    native_control("text:Copy saved in the selected folder")
+    if native_control("id:file_name").get("text") != filename:
+        raise RuntimeError("The document receipt is missing the provider's name")
+    screen("49b-other-folder", pid)
+    if adb("exec-out", "cat " + shlex.quote(other)) != source:
+        raise RuntimeError("The copy from the system picker is missing or different")
+    print("Verified the copy made through the Android folder picker")
+    tap("text:Done")
+
+
 def location_scenario(pid):
     filename = "Sample Plate.sc"
     tap("bar:action:0")
@@ -579,6 +763,13 @@ def location_scenario(pid):
     source = adb("exec-out", "cat " + shlex.quote(LOCAL + filename))
     if not read_design(source)["features"]:
         raise RuntimeError("The saved sample is empty")
+    tap("bar:file")
+    screen("39-file-menu", pid)
+    tap("file:copy_saved")
+    if native_control("id:file_name").get("text") != filename:
+        raise RuntimeError("File menu offered a copy of the wrong design")
+    screen("39a-quick-copy", pid)
+    tap("text:Done")
     tap("bar:home")
     time.sleep(4)
     tap("home:recent:0:more")
@@ -610,7 +801,7 @@ def location_scenario(pid):
     second = native_control("id:file_name").get("text", "")
     screen("47-phone-named-copy", pid, (780, 1688))
     if second == filename or "/" in second or not second.lower().endswith(".sc"):
-        raise RuntimeError("Duplicate did not get a separate project name")
+        raise RuntimeError(f"Duplicate did not get a separate project name: {second!r}")
     for target in (first, PUBLIC + second):
         if not shell("sha256sum " + shlex.quote(target)).startswith(expected):
             raise RuntimeError("Both independent downloads must still exist")
@@ -633,7 +824,16 @@ def location_scenario(pid):
     tap(filename)
     if native_control("id:file_name").get("text") != filename:
         raise RuntimeError("Filtered selection opened a different project")
-    tap("text:Done")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    native_control("id:find_saved")
+    if native_control("id:search_src_text").get("text") != "plate":
+        raise RuntimeError("Going back from file details lost the search query")
+    screen("49-back-to-results", pid)
+    tap(filename)
+    copy_through_files(pid, filename, source)
+    for name in (LOCAL + filename, first, PUBLIC + second):
+        if adb("exec-out", "cat " + shlex.quote(name)) != source:
+            raise RuntimeError("Saving in another folder changed an earlier file")
 
 
 def file_scenario(pid):
@@ -647,6 +847,12 @@ def file_scenario(pid):
     native_control("text:Done")
     screen("08a-saved", pid)
     tap("text:Done")
+    tap("bar:file")
+    screen("08b-file-menu", pid)
+    tap("file:saved_files")
+    native_control("Sample Plate.sc")
+    screen("08c-editor-files", pid)
+    tap("android:id/button2")
     tap("bar:home")
     screen("09-recent", pid)
     tap("home:layout")
@@ -663,7 +869,8 @@ def file_scenario(pid):
 
 def check_crashes(*pids):
     for active in pids:
-        if adb("logcat", "-b", "crash", "--pid", active, "-d").strip():
+        log = adb("logcat", "-b", "crash", "--pid", active, "-d")
+        if any(line.strip() and not line.startswith(b"--------- beginning of ") for line in log.splitlines()):
             raise RuntimeError("A crash was logged during the scenario")
 
 

@@ -47,11 +47,12 @@ public class DesignFilesTest {
         new Random(41).nextBytes(bytes);
         Files.write(working.toPath(), bytes);
         TestDestination result = new TestDestination("ready");
-        DesignFiles.copyVerified(working, result);
+        DesignFiles.Saved selected = new DesignFiles.Saved(working);
+        DesignFiles.copyVerified(selected, result);
         check(Arrays.equals(result.written.toByteArray(), bytes), "verified a multi-block copy");
         for (String mode : Arrays.asList("truncated", "corrupt", "missing output", "failed close", "empty", "missing read", "write interrupted")) {
             try {
-                DesignFiles.copyVerified(working, new TestDestination(mode));
+                DesignFiles.copyVerified(selected, new TestDestination(mode));
                 throw new AssertionError("Accepted " + mode);
             } catch (IOException expected) {
                 check(Arrays.equals(Files.readAllBytes(working.toPath()), bytes), mode + " refused and source intact");
@@ -77,14 +78,69 @@ public class DesignFilesTest {
         File empty = Files.createFile(app.resolve("empty.sc")).toFile();
         check(!DesignFiles.isSavedFile(empty, null, app.toFile(), imports), "empty save excluded");
         try {
-            DesignFiles.copyVerified(empty, new TestDestination("ready"));
+            DesignFiles.copyVerified(new DesignFiles.Saved(empty), new TestDestination("ready"));
             throw new AssertionError("A zero byte save cannot be published");
         } catch (IOException expected) {
             check(true,"empty source refused");
         }
     }
 
+    private static void versions(Path root, File first, File second) throws IOException {
+        Path bak = Files.write(first.toPath().resolveSibling("שעון.sc.bak"), new byte[]{34,12});
+        Path orphan = Files.write(root.resolve("Missing.SC.bak"), new byte[]{15});
+        Files.write(root.resolve("unrelated.dat.bak"), new byte[]{5});
+        Files.write(root.resolve("ignored.sc.lock"), new byte[]{3});
+        Files.write(root.resolve("ignored.sc.tmp"), new byte[]{3});
+        Files.createFile(root.resolve("empty.sc.bak"));
+        List<DesignFiles.Saved> files = DesignFiles.list(root.toFile());
+        List<DesignFiles.Saved> matches = DesignFiles.filter(files, "שעון");
+        check(files.size() == 7 && matches.size() == 2, "no duplicate rows for backups or temporary files");
+        DesignFiles.Saved owner = matches.get(0).file.equals(first) ? matches.get(0) : matches.get(1);
+        DesignFiles.Saved other = matches.get(0).file.equals(second) ? matches.get(0) : matches.get(1);
+        check(other.previous == null && owner.previous.file.equals(bak.toFile()), "previous version belongs to exactly one folder");
+        check(owner.copyName("Previous").equals("שעון.sc"), "current name intact");
+        check(owner.previous.copyName("גרסה קודמת").equals("גרסה קודמת - שעון.sc"), "restore under a distinct Unicode name");
+        DesignFiles.Saved previous = DesignFiles.filter(files, "Missing").get(0);
+        check(previous.file.equals(orphan.toFile()) && previous.copyName("Previous").equals("Previous - Missing.SC"),
+                "orphan backup still available with original extension");
+        DesignFiles.Saved longName = new DesignFiles.Saved(root.resolve("🔵".repeat(52) + ".sc.bak").toFile());
+        String name = longName.copyName("Previous version");
+        check(name.endsWith(".sc") && name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 215
+                && java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(name), "no split UTF-8 code point on backup name");
+        TestDestination result = new TestDestination("ready");
+        DesignFiles.copyVerified(owner.previous, result);
+        check(Arrays.equals(result.written.toByteArray(), new byte[]{34,12}) && Files.readAllBytes(first.toPath())[0]==1
+                && Files.readAllBytes(second.toPath())[0]==2, "copying the previous version keeps both designs intact");
+        Files.write(bak, new byte[]{5});
+        TestDestination stale = new TestDestination("ready");
+        try {
+            DesignFiles.copyVerified(owner.previous, stale);
+            throw new AssertionError("Accepted a changed version");
+        } catch (IOException expected) {
+            check(!stale.closed && stale.written.size() == 0, "changed version refused before writing");
+        }
+    }
+
+    private static void downloadNames() throws IOException {
+        Set<String> existing = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        check(DesignFiles.freeName("Sample Plate.sc", existing).equals("Sample Plate.sc"), "first download keeps name");
+        existing.add("Sample Plate.sc");
+        check(DesignFiles.freeName("Sample Plate.sc", existing).equals("Sample Plate (1).sc"), "duplicate before extension");
+        existing.add("Sample plate (1).SC");
+        check(DesignFiles.freeName("Sample Plate.sc", existing).equals("Sample Plate (2).sc"), "case-insensitive duplicate");
+        check(DesignFiles.importName("Sample Plate.sc (1)").equals("Sample Plate (1).sc"), "repair misplaced Android number on import");
+        check(DesignFiles.importName("דגם 12.STEP (31)").equals("דגם 12 (31).STEP"), "repair Hebrew export name");
+        check(DesignFiles.importName("Sample Plate.sc (edited)").equals("Sample Plate.sc (edited)")
+                && DesignFiles.importName("a.bin (1)").equals("a.bin (1)") && DesignFiles.importName(null)==null, "repair is scoped");
+        check(DesignFiles.sameExtension("Plate.sc", "Plate (1).SC") && !DesignFiles.sameExtension("Plate.sc", "Plate.sc (1)")
+                && !DesignFiles.sameExtension("Plate.sc", null), "check actual provider extension");
+        String longName = DesignFiles.numbered("א".repeat(106) + ".sc", 12);
+        check(longName.endsWith(" (12).sc") && longName.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 215,
+                "long numbered copy stays editable");
+    }
+
     public static void main(String[] args) throws Exception {
+        downloadNames();
         Path root = Files.createTempDirectory("pc-files-");
         try {
             File folder = root.toFile();
@@ -102,6 +158,11 @@ public class DesignFilesTest {
             File odd = DesignFiles.receive(folder, "../../Bad.sc", new ByteArrayInputStream(new byte[]{3}));
             check(odd.toPath().normalize().startsWith(root) && odd.getParentFile().getParentFile().equals(folder), "single component");
             check(DesignFiles.clean("..").equals("picked-file") && DesignFiles.clean(null).equals("picked-file"), "empty names");
+            check(DesignFiles.clean("מארז\u202e12\u2069.sc").equals("מארז_12_.sc"), "extension stays visible in Unicode filenames");
+            check(DesignFiles.clean("גוף\u2028א.sc").equals("גוף_א.sc"), "line separator cannot conceal filename");
+            check(!new DesignFiles.Saved(first).imported &&
+                    new DesignFiles.Saved(root.resolve("design-imports/open-481/part.sc").toFile()).imported,
+                    "imported working copy has a distinct label");
             try {
                 DesignFiles.receive(folder, "partial.sc", new InputStream() {
                     int n;
@@ -138,6 +199,7 @@ public class DesignFilesTest {
             writer.start();
             writer.join();
             check(first.getPath().equals(channel.take()) && channel.take()==null,"worker result consumed once");
+            versions(root, first, second);
             verifiedCopies(root, first);
         } finally {
             try (java.util.stream.Stream<Path> files = Files.walk(root)) {

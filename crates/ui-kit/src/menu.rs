@@ -763,7 +763,10 @@ impl<'a> MenuItem<'a> {
             }
         }
         let left = r.left() + indent + t.control_height + t.space_2;
-        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::proportional(t.font_label), ink);
+        // A recent file can mix RTL text with a Latin suffix. Keep the logical
+        // label for accessibility and use visual ordering only for the glyphs.
+        let painted = if self.id.starts_with("recent:") { crate::file_view::file_title(label).into_owned() } else { label.to_owned() };
+        let mut job = egui::text::LayoutJob::simple_singleline(painted, FontId::proportional(t.font_label), ink);
         job.wrap.max_width = (right - left).max(0.0);
         job.wrap.max_rows = 1;
         let galley = painter.layout_job(job);

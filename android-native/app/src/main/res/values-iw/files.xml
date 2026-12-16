@@ -9,6 +9,12 @@
     <string name="saved_local">נשמר ב־PocketCAD</string>
     <string name="copy_downloads">שמירת עותק בתיקיית PocketCAD בהורדות</string>
     <string name="copy_folder">שמירת עותק בתיקייה אחרת…</string>
+    <string name="previous_action">העתקת הגרסה הקודמת…</string>
+    <string name="previous_version">גרסה קודמת</string>
+    <string name="file_info">%1$s · %2$s</string>
+    <string name="import_info">עותק מיובא · %1$s · %2$s</string>
+    <string name="previous_info">%1$s\nאפשר לשמור גרסה זו כקובץ נפרד. הפרויקט הנוכחי יישאר ללא שינוי.</string>
+    <string name="keep_copying">המשך העתקה ברקע</string>
     <string name="done">סיום</string>
     <string name="download_ok">נשמר בתיקיית PocketCAD בהורדות</string>
     <string name="local_unverified">לא ניתן לאמת את השמירה. כדאי לבדוק את הקבצים השמורים לפני סגירת הפרויקט.</string>
@@ -17,7 +23,7 @@
     <string name="save_action">שמירה</string>
     <string name="invalid_name">בחר שם קובץ קצר שאינו ריק.</string>
     <string name="local_hint">לאחר השמירה ב־PocketCAD ניתן לבחור בהורדות או בתיקייה אחרת. אם השם תפוס יתווסף מספר.</string>
-    <string name="location">במסך הבית, תחת קבצים שמורים · %1$s</string>
+    <string name="location">במסך הבית, תחת קבצים שמורים\n%1$s</string>
     <string name="copy_progress">העתקה ובדיקת הקובץ…</string>
     <string name="show_downloads">פתיחת ההורדות</string>
     <string name="downloads_hint">במנהל הקבצים, פותחים את תיקיית PocketCAD שבהורדות.</string>

@@ -9,6 +9,7 @@ import java.util.*;
 
 final class DesignFiles {
     private DesignFiles() {}
+    private static final int NAME_BYTES = 215;
 
     /** One result per picker. null means pending, empty string means cancelled. */
     static final class Answer {
@@ -31,11 +32,50 @@ final class DesignFiles {
         String file = clean(stem) + suffix;
         // The atomic writer also needs a dot, version suffix, PID and timestamp
         // beside the target. Leave space for them and a collision number.
-        return file.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 215 ? file : null;
+        return file.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= NAME_BYTES ? file : null;
     }
 
     static boolean canOpen(String name) {
         return name.toLowerCase(Locale.ROOT).matches(".*[.](sc|scprt|scasm|scdwg|solidcraft|json)");
+    }
+
+    // MediaStore can append a number AFTER an unknown extension ("part.sc (1)").
+    // Choose a free name before inserting, keeping the extension at the end.
+    static String numbered(String name, int number) {
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        String suffix = (number > 0 ? " (" + number + ")" : "") + (dot > 0 ? name.substring(dot) : "");
+        int end = stem.length();
+        while (end > 0 && (stem.substring(0, end) + suffix).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > NAME_BYTES) {
+            end = stem.offsetByCodePoints(end, -1);
+        }
+        return stem.substring(0, end) + suffix;
+    }
+
+    static String freeName(String name, Set<String> used) throws IOException {
+        for (int i = 0; i <= used.size(); i++) {
+            String candidate = numbered(name, i);
+            if (!used.contains(candidate)) return candidate;
+        }
+        throw new IOException("No available download name");
+    }
+
+    static boolean sameExtension(String wanted, String actual) {
+        if (actual == null || actual.isEmpty()) return false;
+        int ext = wanted.lastIndexOf('.');
+        return ext <= 0 || actual.toLowerCase(Locale.ROOT).endsWith(wanted.substring(ext).toLowerCase(Locale.ROOT));
+    }
+
+    // Older downloads may already have the collision marker at the end.
+    // Correct only the imported working name, never the source document.
+    static String importName(String name) {
+        if (name == null) return null;
+        int marker = name.lastIndexOf(" (");
+        if (marker <= 0 || !name.substring(marker).matches(" \\([0-9]{1,9}\\)")) return name;
+        String original = name.substring(0, marker);
+        if (!canOpen(original) && !isExport(original)) return name;
+        int dot = original.lastIndexOf('.');
+        return original.substring(0, dot) + name.substring(marker) + original.substring(dot);
     }
 
     static boolean isExport(String name) {
@@ -80,16 +120,23 @@ final class DesignFiles {
 
     // Wait for close, then read from the provider again. Never report a
     // successful copy for a truncated stream or a failed close.
-    static void copyVerified(File source, Destination dest) throws IOException {
-        if (!Files.isRegularFile(source.toPath(), LinkOption.NOFOLLOW_LINKS) || source.length() <= 0) {
+    static void copyVerified(Saved saved, Destination dest) throws IOException {
+        File source = saved.file;
+        if (!Files.isRegularFile(source.toPath(), LinkOption.NOFOLLOW_LINKS) || saved.bytes <= 0) {
             throw new IOException("No completed file to copy");
         }
         byte[] original;
-        try (InputStream in = Files.newInputStream(source.toPath(), LinkOption.NOFOLLOW_LINKS);
-             OutputStream out = dest.write()) {
-            if (out == null) throw new IOException("No destination stream");
-            original = transfer(in, out);
-            out.flush();
+        try (InputStream in = Files.newInputStream(source.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            // A later Save can atomically replace the working file or its backup while
+            // this copy waits for a provider. Check before opening any output stream.
+            if (source.length() != saved.bytes || source.lastModified() != saved.modified) {
+                throw new IOException("The selected version has changed");
+            }
+            try (OutputStream out = dest.write()) {
+                if (out == null) throw new IOException("No destination stream");
+                original = transfer(in, out);
+                out.flush();
+            }
         }
         try (InputStream in = dest.read()) {
             if (!MessageDigest.isEqual(original, transfer(in, null))) throw new IOException("The saved copy is different");
@@ -97,7 +144,9 @@ final class DesignFiles {
     }
 
     static String clean(String raw) {
-        String name = raw == null ? "" : raw.trim().replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        // Keep Hebrew and Arabic letters, but stop a supplied direction override
+        // or a line separator from disguising the extension in the picker.
+        String name = raw == null ? "" : raw.trim().replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}\\u2028-\\u202e\\u2066-\\u2069]", "_");
         if (name.isEmpty() || name.equals(".") || name.equals("..")) return "picked-file";
         if (name.startsWith(".")) name = "_" + name;
         return name;
@@ -129,12 +178,36 @@ final class DesignFiles {
         final File file;
         final long modified, bytes;
         private final String key;
+        final String original;
+        final boolean imported;
+        Saved previous;
 
         Saved(File file) {
             this.file = file;
             modified = file.lastModified();
             bytes = file.length();
-            key = searchKey(file.getName());
+            String name = file.getName();
+            File parent = file.getParentFile();
+            imported = parent != null && parent.getName().startsWith("open-")
+                    && parent.getParentFile() != null && parent.getParentFile().getName().equals("design-imports");
+            original = name.endsWith(".bak") ? name.substring(0, name.length() - 4) : null;
+            key = searchKey(original != null ? original : name);
+        }
+
+        // A backup is a complete earlier file. Give the device copy its real extension
+        // and a distinct name, without renaming either version in the app.
+        String copyName(String previousLabel) {
+            if (original == null) return file.getName();
+            int dot = original.lastIndexOf('.');
+            if (dot <= 0) return file.getName();
+            String ext = original.substring(dot);
+            String base = original.substring(0, dot);
+            String prefix = previousLabel + " - ";
+            int end = base.length();
+            while (end > 0 && (prefix + base.substring(0, end) + ext).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > NAME_BYTES) {
+                end = base.offsetByCodePoints(end, -1);
+            }
+            return prefix + base.substring(0, end) + ext;
         }
     }
 
@@ -155,8 +228,11 @@ final class DesignFiles {
     }
 
     private static void include(List<Saved> files, File file) {
-        if (file.getName().startsWith(".") || file.isHidden() || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
+        String name = file.getName();
+        if (name.startsWith(".") || name.endsWith(".tmp") || name.endsWith(".lock")
+                || file.isHidden() || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
         Saved entry = new Saved(file);
+        if (entry.original != null && !canOpen(entry.original) && !isExport(entry.original)) return;
         if (entry.bytes > 0) files.add(entry);
     }
 
@@ -175,6 +251,17 @@ final class DesignFiles {
                 } else include(files, f);
             }
         }
+        // Group by full path, never by just the name. If the current file is
+        // gone, its intact backup must still be reachable.
+        Map<File, Saved> current = new HashMap<>();
+        for (Saved entry : files) if (entry.original == null) current.put(entry.file, entry);
+        files.removeIf(entry -> {
+            if (entry.original == null) return false;
+            Saved owner = current.get(new File(entry.file.getParentFile(), entry.original));
+            if (owner == null) return false;
+            owner.previous = entry;
+            return true;
+        });
         files.sort(Comparator.comparingLong((Saved s) -> s.modified).reversed().thenComparing(s -> s.file.getName()));
         return files;
     }

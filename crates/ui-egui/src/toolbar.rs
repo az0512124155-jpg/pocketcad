@@ -796,13 +796,19 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     let (new_key, open_key, save_key) =
         (crate::ui_kit::chord_label("Ctrl+N"), crate::ui_kit::chord_label("Ctrl+O"), crate::ui_kit::chord_label("Ctrl+S"));
     let mut rows = vec![row("new", tr!(app, "ui.new_design"), &new_key, "new", true)];
-    // The icon `drawing.create` itself uses.
-    rows.push(row("new_drawing", tr!(app, "ui.new_drawing"), "", "new", FileAction::NewDrawing.enabled(app)));
-    // Linked design: parts, assemblies and drawings in files of their own.
-    rows.push(row("new_part", tr!(app, "ui.new_part"), "", "new", FileAction::NewPart.enabled(app)));
-    rows.push(row("new_assembly", tr!(app, "ui.new_assembly"), "", "new", FileAction::NewAssembly.enabled(app)));
-    rows.push(row("new_drawing_file", &format!("{}…", tr!(app, "ui.new_drawing_file")), "", "new", FileAction::NewDrawingFile.enabled(app)));
+    let new_files = [
+        row("new_drawing", tr!(app, "ui.new_drawing"), "", "new", FileAction::NewDrawing.enabled(app)),
+        row("new_part", tr!(app, "ui.new_part"), "", "new", FileAction::NewPart.enabled(app)),
+        row("new_assembly", tr!(app, "ui.new_assembly"), "", "new", FileAction::NewAssembly.enabled(app)),
+        row("new_drawing_file", &format!("{}…", tr!(app, "ui.new_drawing_file")), "", "new", FileAction::NewDrawingFile.enabled(app)),
+    ];
+    #[cfg(not(target_os = "android"))]
+    rows.extend(new_files);
     rows.push(row("open", &format!("{}…", tr!(app, "ui.open")), &open_key, "open", true));
+    #[cfg(target_os = "android")]
+    if app.services.saved_files.is_some() {
+        rows.push(row("saved_files", tr!(app, "home.saved_files"), "", "folder", !app.file_picker_busy()));
+    }
     let mut recent: Vec<Item> = app
         .home
         .recent
@@ -824,6 +830,10 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     rows.push(row("save", tr!(app, "ui.save"), &save_key, "save", shown));
     let key = |id: &str| crate::ui_kit::chord_label(&crate::keymap::effective(app, id).unwrap_or_default());
     rows.push(row("save_as", &format!("{}…", tr!(app, "ui.save_as")), &key("file.save_as"), "save", shown));
+    #[cfg(target_os = "android")]
+    if current_saved_file(app).is_some() {
+        rows.push(row("copy_saved", tr!(app, "home.copy_saved"), "", "save", !app.file_picker_busy()));
+    }
     rows.push(row("save_all", tr!(app, "cmd.file.save_all"), &key("file.save_all"), "save", shown));
     rows.push(row("revert", tr!(app, "ui.revert_to_saved"), "", "open", shown && app.session.path.is_some()));
     // Package writes a new file on disk; the browser build has no folder to write it in.
@@ -910,6 +920,12 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     if open_drawing {
         rows.push(row("drawing.print", &format!("{}…", tr!(app, "ui.drawing_print.menu")), &key("drawing.print"), "export", true));
     }
+    // Keep Open, Saved files and Save As within reach in a short touch menu.
+    #[cfg(target_os = "android")]
+    {
+        rows.push(Item::sep());
+        rows.extend(new_files);
+    }
     rows.push(Item::sep());
     rows.push(row("document.metadata", &format!("{}…", app.tr_label("Design Properties")), "", "settings", shown));
     // The open drawing's own settings, beside the design's: only while a drawing is open in Drawing.
@@ -941,6 +957,24 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     }
     rows.push(row("quit", tr!(app, "ui.quit"), "", "close", true));
     rows
+}
+
+/// Follow the same document as Save As, including a separately saved drawing.
+/// Never offer a device copy of a recovery snapshot or a transient import.
+#[cfg(target_os = "android")]
+fn current_saved_file(app: &SolveApp) -> Option<&str> {
+    if !design_shown(app) {
+        return None;
+    }
+    let path = if crate::drawing_workspace::active(app)
+        && let Some(id) = app.session.open_drawing
+        && let Some(file) = app.session.drawing_files.get(&id)
+    {
+        file.as_str()
+    } else {
+        app.session.path.as_deref()?
+    };
+    (crate::save_job::has_saved_design(app, path) && crate::home::available(app, path)).then_some(path)
 }
 
 /// An Open Recent row's label and hover text: the file name first, so a long folder can't cut it
@@ -1006,6 +1040,10 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
         "new_assembly" => FileAction::NewAssembly.run(app),
         "new_drawing_file" => FileAction::NewDrawingFile.run(app),
         "open" => FileAction::Open.run(app),
+        #[cfg(target_os = "android")]
+        "saved_files" => app.pick_saved_file(),
+        #[cfg(target_os = "android")]
+        "copy_saved" if !app.file_picker_busy() => crate::save_job::offer_device_copy(app, current_saved_file(app)),
         "clear_recent" => FileAction::ClearRecent.run(app),
         "file.insert_step" => FileAction::Command("file.insert_step").run(app),
         "file.insert_mesh" => FileAction::Command("file.insert_mesh").run(app),
