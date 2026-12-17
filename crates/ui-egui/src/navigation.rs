@@ -7217,7 +7217,7 @@ mod tests {
         let lift = touch_motion_frame(&mut touch, &ctx, vec![finger(1, End, 300.0, 300.0)], &mut time, rect);
         assert!(lift.active);
         assert_eq!(lift.mode, Some(super::NavMode::Pan), "the lift frame still owns the pointer");
-        assert_eq!(lift.delta, egui::vec2::ZERO);
+        assert_eq!(lift.delta, egui::Vec2::ZERO);
         assert_eq!(lift.zoom, 1.0);
     }
 

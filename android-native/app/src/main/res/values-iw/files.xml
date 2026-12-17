@@ -1,4 +1,5 @@
 <resources>
+    <string name="obj_colours">לשמור גם את הצבעים בקובץ ZIP ‏(OBJ ו־MTL)</string>
     <string name="open_pending">פתיחת קובץ אחר מתבצעת כעת. אפשר לנסות שוב בסיום.</string>
     <string name="unsupported_model">יש לבחור מודל תלת־ממד נתמך או קובץ של PocketCAD.</string>
     <string name="model_too_large">יש לבדוק שיש מקום פנוי במכשיר. לקובץ מעל 512 מ״ב השתמשו בפתיחה מתוך PocketCAD.</string>

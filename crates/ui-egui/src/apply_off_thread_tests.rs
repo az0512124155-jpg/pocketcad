@@ -765,6 +765,95 @@ fn pocketcad_model_ribbon_follows_a_conversion_and_undo() {
 }
 
 #[test]
+fn pocketcad_model_ribbon_edits_the_picked_face_of_a_converted_import() {
+    use solidcraft_engine::Sel;
+    let mut h = imported_mesh_for_conversion();
+    h.step(&json!({"key": "Enter"})).unwrap();
+    until_applied(&mut h);
+    h.app.run("solid.box", json!({"length":5,"width":5,"height":5,"corner":[50,0,0],"operation":"new","body_name":"Other"})).unwrap();
+    h.app.preferences.ribbon_tabs_only = false;
+    h.app.preferences.ribbon_labels = true;
+    crate::import_edit::loaded(&mut h.app);
+    let before = h.app.session.doc.features.len();
+    let top = h
+        .app
+        .session
+        .model
+        .state()
+        .body("Mesh")
+        .unwrap()
+        .body
+        .faces(0.01)
+        .unwrap()
+        .into_iter()
+        .find(|face| (face.centroid.z - 30.0).abs() < 1e-6)
+        .unwrap();
+    h.app.session.selection = vec![Sel::Face { body: "Mesh".into(), index: top.index, point: top.centroid }];
+    h.app.session.selection_all_bodies = false;
+    h.frames(3);
+    h.step(&json!({"click":{"handle":"import_edit:solid.press_pull"}})).unwrap();
+    h.frames(2);
+    let dialog = h.app.dialog.as_ref().unwrap();
+    assert!(dialog.press_pull);
+    assert_eq!(crate::dialogs::apply_commands(&h.app, dialog).unwrap()[0].1["face_body"], "Mesh");
+    h.step(&json!({"click":{"handle":"dialog:Distance"}})).unwrap();
+    h.step(&json!({"key":"A","cmd":true})).unwrap();
+    h.step(&json!({"text":"3 mm"})).unwrap();
+    h.frames(2);
+    h.step(&json!({"click":{"handle":"dialog:OK"}})).unwrap();
+    h.step(&json!({"until":{"dialog":null,"features":before + 1}})).unwrap();
+    let check = |h: &Harness, z: f64| {
+        let state = h.app.session.model.state();
+        assert_eq!(state.bodies.len(), 2);
+        for (name, height) in [("Mesh", z), ("Other", 5.0)] {
+            let bounds = state.body(name).unwrap().body.exact_bounds().unwrap();
+            assert!((bounds.min.z).abs() < 1e-6 && (bounds.max.z - height).abs() < 1e-6, "{name}: {bounds:?}");
+        }
+    };
+    check(&h, 33.0);
+    h.app.run("edit.undo", json!({})).unwrap();
+    check(&h, 30.0);
+}
+
+#[test]
+fn pocketcad_model_ribbon_does_not_replace_a_locked_pick_with_another_body() {
+    use solidcraft_engine::Sel;
+    let mut h = imported_mesh_for_conversion();
+    crate::dialogs::cancel(&mut h.app);
+    h.app.preferences.ribbon_tabs_only = false;
+    h.app.preferences.ribbon_labels = true;
+    h.app.run("solid.box", json!({"length":5,"width":5,"height":5,"corner":[50,0,0],"operation":"new","body_name":"Other"})).unwrap();
+    crate::import_edit::loaded(&mut h.app);
+    let mesh = Sel::Body { name: "Mesh".into() };
+    let other = Sel::Body { name: "Other".into() };
+    h.app.session.selection = vec![mesh.clone()];
+    assert_eq!(crate::import_edit::tab(&h.app), Some(true));
+    h.app.start("mesh.convert");
+    let mut dialog = h.app.dialog.take().unwrap();
+    assert!(crate::dialogs::apply_commands(&h.app, &dialog).is_ok());
+    dialog.inputs[0].items = vec![other.clone()];
+    assert!(crate::dialogs::apply_commands(&h.app, &dialog).is_err());
+    dialog.inputs[0].items = vec![mesh.clone()];
+    h.app.session.visibility.locked_bodies.push("Mesh".into());
+    assert!(crate::dialogs::apply_commands(&h.app, &dialog).is_err());
+    h.app.dialog = Some(dialog);
+    crate::dialogs::cancel(&mut h.app);
+    h.app.session.selection = vec![mesh];
+    assert_eq!(crate::import_edit::tab(&h.app), None, "Other is still editable but was not picked");
+    for id in ["solid.press_pull", "solid.extrude", "solid.offset_face"] {
+        assert!(crate::import_edit::validate_sources(&h.app, Some(id), &h.app.session.selection).is_err());
+    }
+    h.app.session.selection.clear();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("import_edit:solid.press_pull").is_some(), "temporary solid fallback");
+    h.app.session.visibility.locked_bodies.clear();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("import_edit:mesh.convert").is_some(), "restored imported mesh");
+    h.app.session.selection = vec![other];
+    assert_eq!(crate::import_edit::tab(&h.app), Some(true));
+}
+
+#[test]
 fn pocketcad_model_ribbon_respects_body_visibility_locks_and_tabs() {
     let mut h = imported_mesh_for_conversion();
     crate::dialogs::cancel(&mut h.app);

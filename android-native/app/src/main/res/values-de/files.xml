@@ -1,4 +1,5 @@
 <resources>
+    <string name="obj_colours">Körperfarben in einer ZIP-Datei einschließen (OBJ + MTL)</string>
     <string name="open_pending">Eine Datei wird bereits geöffnet. Bitte danach erneut versuchen.</string>
     <string name="unsupported_model">Ein unterstütztes 3D-Modell oder eine PocketCAD-Datei wählen.</string>
     <string name="model_too_large">Freien Speicher prüfen. Dateien über 512 MB direkt in PocketCAD öffnen.</string>

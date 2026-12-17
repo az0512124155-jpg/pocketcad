@@ -42,10 +42,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: tablet-model-ui
-      - name: Test actual dialogs, body targeting, undo and file jobs
+      - name: Test actual dialogs, touch selection, undo and file jobs
         run: |
-          cargo test --profile ci -p solidcraft-ui-egui --lib -- --test-threads 2 pocketcad_model_ribbon pocketcad_single_file_job convert_mesh_is_computed_beside_the_window cancelling_convert_mesh_while_it_computes_keeps_the_mesh
-          cargo test --profile ci -p solidcraft-ui-kit --lib -- model_edit_touch_ribbon
+          cargo test --profile ci -p solidcraft-ui-egui --lib -- --test-threads 2 \
+            pocketcad_model_ribbon pocketcad_single_file_job \
+            convert_mesh_is_computed_beside_the_window cancelling_convert_mesh_while_it_computes_keeps_the_mesh \
+            touchscreen_pinch_around_a_still_first_finger_keeps_pan_mode_through_lift pencil_mode_finger_
+      - name: Test responsive editing controls
+        if: "!cancelled()"
+        run: cargo test --profile ci -p solidcraft-ui-kit --lib -- model_edit_touch_ribbon
 
   native-lib:
     name: Native library (${{ matrix.abi }})
@@ -74,7 +79,8 @@ jobs:
           sudo fallocate -l 12G /mnt/swapfile2 && sudo chmod 600 /mnt/swapfile2
           sudo mkswap /mnt/swapfile2 && sudo swapon /mnt/swapfile2 && free -g
       - name: Size parallel compiles to memory
-        run: scripts/ci/build-jobs.sh 4
+        # Keep headroom for the x86_64 linker and the hosted runner agent.
+        run: scripts/ci/build-jobs.sh ${{ matrix.abi == 'x86_64' && 6 || 4 }}
       # Nightly rebuilds std with real ELF thread-locals: stable std on Android uses one pthread key
       # per thread_local!, and the app has more than bionic's 128, so it aborted in LazyKey::lazy_init.
       - name: Nightly Rust with std sources
@@ -164,7 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [files, views, exports, locations, hebrew, compat, typing, recovery, large, models, solids, scenes]
+        scenario: [files, views, exports, locations, hebrew, compat, typing, recovery, large, models, solids, scenes, colours]
     steps:
       - uses: actions/checkout@v4
       # A screen-test-only revision can reuse a signed build with the same app

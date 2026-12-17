@@ -31,15 +31,16 @@ fn body_owner(app: &SolveApp, body: &str) -> Option<u64> {
     Some(app.session.doc.model_body_component(source))
 }
 
+pub(super) fn in_scope(app: &SolveApp, body: &str) -> bool {
+    body_owner(app, body).is_some_and(|owner| app.session.doc.component_within(owner, app.session.active_component))
+}
+
 /// Existing tools that can act on this live mesh body now.
 pub(super) fn tools(app: &SolveApp, body: &str) -> Vec<&'static str> {
     if !super::editable(app, body, true) {
         return Vec::new();
     }
-    let Some(owner) = body_owner(app, body) else {
-        return Vec::new();
-    };
-    let in_component = app.session.doc.component_within(owner, app.session.active_component);
+    let in_component = in_scope(app, body);
     let mut out = Vec::new();
     for id in TOOLS {
         if matches!(id, "mesh.convert" | "mesh.reduce") && !in_component {

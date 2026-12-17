@@ -1,8 +1,10 @@
 package app.pocketcad.nativeapp;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.zip.ZipInputStream;
 
 public class DesignFilesTest {
     static void check(boolean ok, String label) {
@@ -24,6 +26,10 @@ public class DesignFilesTest {
                     if (mode.equals("failed close")) throw new IOException("No space left");
                 }
                 @Override public void write(byte[] data, int offset, int length) throws IOException {
+                    if (mode.equals("partial block")) {
+                        written.write(data, offset, length / 2);
+                        throw new IOException("Interrupted in the first block");
+                    }
                     if (mode.equals("write interrupted") && written.size() > 0) throw new IOException("Interrupted");
                     written.write(data, offset, length);
                 }
@@ -39,6 +45,64 @@ public class DesignFilesTest {
             if (mode.equals("empty")) data = new byte[0];
             return new ByteArrayInputStream(data);
         }
+    }
+
+    private static void colourCopies(Path root, Path app) throws IOException {
+        Path cache = Files.createDirectory(root.resolve("exports-cache"));
+        Path obj = app.resolve("קובייה 7.obj");
+        Path mtl = app.resolve("קובייה 7.mtl");
+        String library = "# SolidCraft material library\nnewmtl Red\nKd 1 0 0\n";
+        String prefix = "# SolidCraft OBJ export (mm)\nmtllib " + mtl.getFileName() + "\n";
+        String shape = "v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n";
+        String text = prefix + "o " + "a".repeat(65532 - prefix.getBytes(StandardCharsets.UTF_8).length)
+                + "\nusemtl Red\n" + shape;
+        Files.writeString(obj, text);
+        Files.writeString(mtl, library);
+        DesignFiles.Saved model = new DesignFiles.Saved(obj.toFile());
+        check(model.material != null && model.archiveName().equals("קובייה 7.zip"), "material and OBJ paired by local name");
+        check(DesignFiles.mediaType(model.archiveName()).equals("application/zip"), "colour ZIP type");
+        check(DesignFiles.filter(DesignFiles.list(app.toFile()), "קובייה").size() == 1, "one row per coloured export");
+        TestDestination zip = new TestDestination("ready");
+        DesignFiles.copyModel(model, true, cache.toFile(), zip);
+        try (ZipInputStream contents = new ZipInputStream(new ByteArrayInputStream(zip.written.toByteArray()))) {
+            check(contents.getNextEntry().getName().equals(obj.getFileName().toString())
+                    && Arrays.equals(contents.readAllBytes(), Files.readAllBytes(obj)), "archive keeps OBJ and original library reference");
+            check(contents.getNextEntry().getName().equals(mtl.getFileName().toString())
+                    && Arrays.equals(contents.readAllBytes(), Files.readAllBytes(mtl)), "archive preserves material colours");
+            check(contents.getNextEntry() == null, "no unrelated project data in ZIP");
+        }
+        TestDestination mesh = new TestDestination("ready");
+        DesignFiles.copyModel(model, false, cache.toFile(), mesh);
+        String single = mesh.written.toString(StandardCharsets.UTF_8);
+        check(single.endsWith(shape) && !single.contains("\nmtllib ") && !single.contains("\nusemtl "),
+                "standalone OBJ has the same geometry and no missing dependency");
+        check(Files.readString(obj).equals(text) && Files.readString(mtl).equals(library), "source files unchanged");
+        for (boolean colours : new boolean[]{true, false}) {
+            for (String mode : Arrays.asList("corrupt", "truncated", "failed close", "missing read", "partial block")) {
+                try {
+                    DesignFiles.copyModel(model, colours, cache.toFile(), new TestDestination(mode));
+                    throw new AssertionError("Published a damaged OBJ delivery");
+                } catch (IOException expected) {
+                    check(cache.toFile().list().length == 0, (colours ? "ZIP " : "OBJ ") + mode + " rejected and cleaned up");
+                }
+            }
+        }
+        Files.writeString(mtl, library + "newmtl Later\n");
+        TestDestination stale = new TestDestination("ready");
+        try {
+            DesignFiles.copyModel(model, true, cache.toFile(), stale);
+            throw new AssertionError("Included an unrelated material version");
+        } catch (IOException expected) {
+            check(stale.written.size() == 0 && cache.toFile().list().length == 0, "changed materials stop before the destination");
+        }
+        Files.writeString(obj, prefix.replace(mtl.getFileName().toString(), "../other.mtl") + shape);
+        check(new DesignFiles.Saved(obj.toFile()).material == null, "model cannot name a different material source");
+        Files.writeString(obj, "# SolidCraft OBJ export (mm)\n" + shape);
+        DesignFiles.Saved plain = new DesignFiles.Saved(obj.toFile());
+        check(plain.material == null && !plain.objLibrary, "stale library beside plain OBJ ignored");
+        TestDestination original = new TestDestination("ready");
+        DesignFiles.copyModel(plain, false, cache.toFile(), original);
+        check(Arrays.equals(original.written.toByteArray(), Files.readAllBytes(obj)), "plain OBJ copied byte for byte");
     }
 
     private static void verifiedCopies(Path root, File imported) throws IOException {
@@ -84,6 +148,7 @@ public class DesignFilesTest {
         } catch (IOException expected) {
             check(true,"empty source refused");
         }
+        colourCopies(root, app);
     }
 
     private static void versions(Path root, File first, File second) throws IOException {

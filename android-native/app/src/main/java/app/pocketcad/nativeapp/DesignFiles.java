@@ -1,11 +1,15 @@
 package app.pocketcad.nativeapp;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.*;
+import java.util.zip.Deflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 final class DesignFiles {
     private DesignFiles() {}
@@ -88,6 +92,7 @@ final class DesignFiles {
             case "stl": return "model/stl";
             case "3mf": return "model/3mf";
             case "obj": return "model/obj";
+            case "zip": return "application/zip";
             case "glb": return "model/gltf-binary";
             case "gltf": return "model/gltf+json";
             case "usda": return "model/vnd.usda";
@@ -178,20 +183,25 @@ final class DesignFiles {
         return digest.digest();
     }
 
-    // Wait for close, then read from the provider again. Never report a
-    // successful copy for a truncated stream or a failed close.
-    static void copyVerified(Saved saved, Destination dest) throws IOException {
+    private static InputStream selected(Saved saved) throws IOException {
         File source = saved.file;
         if (!Files.isRegularFile(source.toPath(), LinkOption.NOFOLLOW_LINKS) || saved.bytes <= 0) {
             throw new IOException("No completed file to copy");
         }
+        InputStream in = Files.newInputStream(source.toPath(), LinkOption.NOFOLLOW_LINKS);
+        // Pin the actual version before opening any output stream.
+        if (source.length() != saved.bytes || source.lastModified() != saved.modified) {
+            in.close();
+            throw new IOException("The selected version has changed");
+        }
+        return in;
+    }
+
+    // Wait for close, then read from the provider again. Never report a
+    // successful copy for a truncated stream or a failed close.
+    static void copyVerified(Saved saved, Destination dest) throws IOException {
         byte[] original;
-        try (InputStream in = Files.newInputStream(source.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            // A later Save can atomically replace the working file or its backup while
-            // this copy waits for a provider. Check before opening any output stream.
-            if (source.length() != saved.bytes || source.lastModified() != saved.modified) {
-                throw new IOException("The selected version has changed");
-            }
+        try (InputStream in = selected(saved)) {
             try (OutputStream out = dest.write()) {
                 if (out == null) throw new IOException("No destination stream");
                 original = transfer(in, out, saved.bytes);
@@ -200,6 +210,78 @@ final class DesignFiles {
         }
         try (InputStream in = dest.read()) {
             if (!MessageDigest.isEqual(original, transfer(in, null, saved.bytes))) throw new IOException("The saved copy is different");
+        }
+    }
+
+    // The OBJ writer emits a sibling MTL only for models with body colours.
+    // Derive its name from the trusted local filename. Never follow a path
+    // supplied by a model. Ignore an unrelated library left by an older export.
+    private static boolean begins(Saved saved, String prefix) {
+        try (InputStream in = new BufferedInputStream(selected(saved))) {
+            for (byte b : prefix.getBytes(StandardCharsets.UTF_8)) {
+                if (in.read() != (b & 255)) return false;
+            }
+            return true;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static void entry(ZipOutputStream zip, Saved file) throws IOException {
+        try (InputStream in = selected(file)) {
+            zip.putNextEntry(new ZipEntry(file.file.getName()));
+            transfer(in, zip, file.bytes);
+            zip.closeEntry();
+        }
+    }
+
+    // Keep all geometry lines byte-for-byte. In our own generated OBJ only
+    // mtllib and usemtl start with m or u. Comment them out when the person
+    // asks for one standalone mesh. Do not buffer arbitrarily long lines.
+    private static void geometry(Saved obj, OutputStream out) throws IOException {
+        try (InputStream in = selected(obj)) {
+            byte[] block = new byte[65536];
+            long remaining = obj.bytes;
+            boolean first = true;
+            int n;
+            while ((n = in.read(block)) != -1) {
+                if (n == 0 || n > remaining) throw new IOException("Unexpected OBJ length");
+                for (int i = 0; i < n; i++) {
+                    if (first && (block[i] == 'm' || block[i] == 'u')) block[i] = '#';
+                    first = block[i] == '\n';
+                }
+                remaining -= n;
+                out.write(block, 0, n);
+            }
+            if (remaining != 0) throw new IOException("Truncated OBJ");
+        }
+    }
+
+    static void copyModel(Saved saved, boolean colours, File cache, Destination dest) throws IOException {
+        if (!saved.objLibrary) {
+            if (colours) throw new IOException("No material library");
+            copyVerified(saved, dest);
+            return;
+        }
+        if (colours && saved.material == null) throw new IOException("Missing material library");
+        // Stage privately. A corrupt pair or a full disk must never start a
+        // partial transfer to the selected provider. Verify the final bytes.
+        Path scratch = Files.createTempFile(cache.toPath(), "model-", colours ? ".zip" : ".obj");
+        try {
+            try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(scratch))) {
+                if (colours) {
+                    try (ZipOutputStream zip = new ZipOutputStream(out)) {
+                        zip.setLevel(Deflater.BEST_SPEED);
+                        entry(zip, saved);
+                        entry(zip, saved.material);
+                    }
+                } else {
+                    geometry(saved, out);
+                }
+            }
+            copyVerified(new Saved(scratch.toFile()), dest);
+        } finally {
+            Files.deleteIfExists(scratch);
         }
     }
 
@@ -261,6 +343,8 @@ final class DesignFiles {
         private final String key;
         final String original;
         final boolean imported;
+        final boolean objLibrary;
+        final Saved material;
         Saved previous;
 
         Saved(File file) {
@@ -273,6 +357,24 @@ final class DesignFiles {
                     && parent.getParentFile() != null && parent.getParentFile().getName().equals("design-imports");
             original = name.endsWith(".bak") ? name.substring(0, name.length() - 4) : null;
             key = searchKey(original != null ? original : name);
+            Saved sibling = null;
+            boolean linked = false;
+            if (parent != null && parent.getName().equals("PocketCAD") && name.toLowerCase(Locale.ROOT).endsWith(".obj")
+                    && name.equals(clean(name)) && !name.startsWith(".")) {
+                String library = name.substring(0, name.length() - 4) + ".mtl";
+                linked = begins(this, "# SolidCraft OBJ export (mm)\nmtllib " + library + "\n");
+                if (linked) {
+                    Saved candidate = new Saved(new File(parent, library));
+                    if (begins(candidate, "# SolidCraft material library\n")) sibling = candidate;
+                }
+            }
+            objLibrary = linked;
+            material = sibling;
+        }
+
+        String archiveName() {
+            String name = file.getName();
+            return material == null ? name : numbered(name.substring(0, name.length() - 4) + ".zip", 0);
         }
 
         // A backup is a complete earlier file. Give the device copy its real extension
@@ -310,7 +412,7 @@ final class DesignFiles {
 
     private static void include(List<Saved> files, File file) {
         String name = file.getName();
-        if (name.startsWith(".") || name.endsWith(".tmp") || name.endsWith(".lock")
+        if (name.startsWith(".") || name.endsWith(".tmp") || name.endsWith(".lock") || name.toLowerCase(Locale.ROOT).endsWith(".mtl")
                 || file.isHidden() || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
         Saved entry = new Saved(file);
         if (entry.original != null && !canOpen(entry.original) && !isExport(entry.original)) return;

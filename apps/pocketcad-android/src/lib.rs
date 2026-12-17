@@ -74,6 +74,8 @@ struct Pocket {
     checks: Option<String>,
     window: AndroidApp,
     app: SolveApp,
+    /// A model handed over from another app while a tool or recovery prompt is active.
+    deferred_model: Option<String>,
     save_error: Rc<RefCell<Option<String>>>,
     /// The focused field for which the user has opened the soft keyboard.
     keyboard_field: Option<egui::Id>,
@@ -177,6 +179,7 @@ impl Pocket {
             checks: window.internal_data_path().filter(|p| p.join("tablet-widget-check").is_file()).map(|_| String::new()),
             window,
             app,
+            deferred_model: None,
             save_error,
             keyboard_field: None,
             dismissing: false,
@@ -317,15 +320,26 @@ impl eframe::App for Pocket {
         self.app.logic(ctx);
         // Never interrupt a preview, a picker, a recovery choice or an open
         // dialog. Interactive Open adopts a new tab when a design is in use.
-        if self.app.ready_for_incoming_model() && ctx.memory(|m| m.top_modal_layer().is_none()) {
+        let ready = self.app.ready_for_incoming_model()
+            && !solidcraft_ui_egui::ui_kit::Menu::any_open(ctx)
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none());
+        if self.deferred_model.is_none() {
             match take_picked(&self.window, true) {
                 Some(Some(path)) => {
-                    self.app.open_chosen_file(&path);
-                    ctx.request_repaint();
+                    self.deferred_model = Some(path);
+                    if !ready {
+                        self.app.set_status(self.app.tr_by_id("pocketcad.open_after_edit").to_string(), false);
+                        ctx.request_repaint();
+                    }
                 }
                 Some(None) => ctx.request_repaint_after(Duration::from_millis(160)),
                 None => {}
             }
+        }
+        if ready && let Some(path) = self.deferred_model.take() {
+            self.app.open_chosen_file(&path);
+            ctx.request_repaint();
         }
         if let Some(error) = self.save_error.borrow_mut().take() {
             self.app.set_status(error, true);

@@ -15,7 +15,15 @@ fn model_edit_touch_ribbon_keeps_tools_separate() {
     let name = "Imported body number 931 with a long original file name ".repeat(5);
     for width in [160., 198., 226., 270., 309., 416., 568., 900., 1160.] {
         for (more, export, kind) in [("More", "Export", "Mesh"), ("עוד", "ייצוא", "רשת"), ("Mehr", "Exportieren", "Netz")] {
-            let props = Model { name: &name, kind, tools: &tools, more, export, hint: "Convert a closed mesh to edit its faces" };
+            let props = Model {
+                name: &name,
+                kind,
+                tools: &tools,
+                more,
+                export,
+                dimensions: Some("X 320   Y 10   Z 1.5 mm"),
+                hint: "Convert a closed mesh to edit its faces",
+            };
             let area = Rect::from_min_size(pos2(96., 116.), vec2(width, 94.));
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1360., 768.))), ..Default::default() };
             let mut outcome = ctx.run_ui(input, |ui| {

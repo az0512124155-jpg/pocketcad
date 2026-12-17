@@ -17,6 +17,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.ListView;
 import android.widget.SearchView;
 import android.widget.TextView;
@@ -32,6 +33,8 @@ import java.util.concurrent.Executors;
 public class PocketActivity extends NativeActivity {
     private static final int PICK_REQUEST = 7, COPY_REQUEST = 8;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    // A delayed stream from another application must not block Saved files.
+    private static final ExecutorService MODELS = Executors.newSingleThreadExecutor();
     // A slow document provider should not block Saved files or the Open picker.
     private static final ExecutorService COPIES = Executors.newSingleThreadExecutor();
     private static final DesignFiles.Answer RESULT = new DesignFiles.Answer();
@@ -85,7 +88,7 @@ public class PocketActivity extends NativeActivity {
             Uri source = uri;
             String type = intent.getType();
             incoming = "";
-            IO.execute(() -> receiveModel(source, type));
+            MODELS.execute(() -> receiveModel(source, type));
         } catch (RuntimeException failure) {
             incoming = null;
             notice(R.string.open_failed);
@@ -157,7 +160,9 @@ public class PocketActivity extends NativeActivity {
     /** Both entry points use the same locations. Only Saved files owns a pending Rust picker. */
     private final class FileDialog {
         final DesignFiles.Saved saved;
-        final String copyName;
+        String copyName;
+        boolean colours;
+        private final CheckBox includeColours;
         final AlertDialog dialog;
         private final TextView name, details;
         private final Button downloads, folder, previous;
@@ -182,6 +187,15 @@ public class PocketActivity extends NativeActivity {
             previous = panel.findViewById(R.id.copy_previous);
             progress = panel.findViewById(R.id.copy_progress);
             name.setText(copyName);
+            includeColours = panel.findViewById(R.id.include_colours);
+            if (saved.material != null) {
+                includeColours.setVisibility(View.VISIBLE);
+                includeColours.setOnCheckedChangeListener((check, include) -> {
+                    colours = include;
+                    copyName = include ? saved.archiveName() : saved.file.getName();
+                });
+                includeColours.setChecked(true);
+            }
             DateFormat date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM);
             int title = fromPicker ? R.string.files_title : R.string.saved_local;
             int info = R.string.location;
@@ -226,6 +240,7 @@ public class PocketActivity extends NativeActivity {
 
         void copying() {
             details.setText(R.string.copy_progress);
+            includeColours.setVisibility(View.GONE);
             downloads.setVisibility(View.GONE);
             folder.setVisibility(View.GONE);
             progress.setVisibility(View.VISIBLE);
@@ -250,6 +265,7 @@ public class PocketActivity extends NativeActivity {
                 progress.setVisibility(View.GONE);
                 if (!success) {
                     details.setText(R.string.copy_failed);
+                    if (saved.material != null) includeColours.setVisibility(View.VISIBLE);
                     downloads.setVisibility(View.VISIBLE);
                     folder.setVisibility(View.VISIBLE);
                     if (saved.previous != null) previous.setVisibility(View.VISIBLE);
@@ -271,9 +287,9 @@ public class PocketActivity extends NativeActivity {
         }
     }
 
-    private void copyTo(DesignFiles.Saved saved, Uri uri) throws IOException {
+    private void copyTo(FileDialog receipt, Uri uri) throws IOException {
         ContentResolver resolver = getContentResolver();
-        DesignFiles.copyVerified(saved, new DesignFiles.Destination() {
+        DesignFiles.copyModel(receipt.saved, receipt.colours, getCacheDir(), new DesignFiles.Destination() {
             @Override public OutputStream write() throws IOException {
                 return resolver.openOutputStream(uri, "wt");
             }
@@ -300,7 +316,7 @@ public class PocketActivity extends NativeActivity {
                 values.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 created = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (created == null) throw new IOException("Cannot create a download");
-                copyTo(receipt.saved, created);
+                copyTo(receipt, created);
                 values.clear();
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0);
                 if (resolver.update(created, values, null, null) != 1) throw new IOException("Cannot publish a download");
@@ -544,7 +560,7 @@ public class PocketActivity extends NativeActivity {
             receipt.copying();
             COPIES.execute(() -> {
                 try {
-                    copyTo(receipt.saved, uri);
+                    copyTo(receipt, uri);
                     receipt.finished(true, false, displayName(uri));
                 } catch (IOException | RuntimeException failure) {
                     receipt.finished(false, false, null);

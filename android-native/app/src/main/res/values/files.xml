@@ -1,4 +1,5 @@
 <resources>
+    <string name="obj_colours">Include body colors in a ZIP (OBJ + MTL)</string>
     <string name="open_pending">A file is already opening. Try again when it finishes.</string>
     <string name="unsupported_model">Choose a supported 3D model or a PocketCAD design.</string>
     <string name="model_too_large">Use Open inside PocketCAD for files over 512 MB. Check free space on the device.</string>

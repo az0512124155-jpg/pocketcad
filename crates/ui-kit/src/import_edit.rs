@@ -10,6 +10,7 @@ use solidcraft_theme::Tokens;
 pub struct Model<'a> {
     pub kind: &'a str,
     pub name: &'a str,
+    pub dimensions: Option<&'a str>,
     pub hint: &'a str,
     pub more: &'a str,
     pub export: &'a str,
@@ -67,9 +68,15 @@ pub fn show(ui: &mut Ui, area: Rect, model: &Model<'_>, choices: impl FnOnce() -
         picked = Some(Edit::Body(item.id));
     }
     let right = left + width - export;
-    let hint = first(left + selector + 12.0, right - left - selector - 24.0);
-    if hint.width() >= measure(ui, model.hint) {
-        ui.painter().text(hint.left_center(), egui::Align2::LEFT_CENTER, model.hint, FontId::proportional(t.font_label), t.text_dim);
+    let mut info = first(left + selector + 12.0, right - left - selector - 24.0);
+    for (label, ink) in [(model.dimensions, t.text), (Some(model.hint), t.text_dim)] {
+        if let Some(label) = label {
+            let w = measure(ui, label);
+            if info.width() >= w {
+                ui.painter().text(info.left_center(), egui::Align2::LEFT_CENTER, label, FontId::proportional(t.font_label), ink);
+                info.min.x += w;
+            }
+        }
     }
     if control(ui, first(right, export), "export", model.export, Button::Normal).clicked() {
         picked = Some(Edit::Export);

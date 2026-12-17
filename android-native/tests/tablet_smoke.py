@@ -108,7 +108,7 @@ def native_control(name):
         text = node.get("text", "")
         if name.startswith("text:"):
             return text.casefold() == name[5:].casefold()
-        if name.endswith((".sc", ".step", ".stl")):
+        if name.endswith((".sc", ".step", ".stl", ".obj")):
             return text.splitlines()[:1] == [name]
         if name.startswith("id:"):
             return node.get("resource-id", "").endswith(":id/" + name[3:])
@@ -891,7 +891,7 @@ def compatibility_scenario(pid):
 
 def run(apk, scenario):
     if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat", "typing", "recovery", "large",
-                        "models", "solids", "scenes"):
+                        "models", "solids", "scenes", "colours"):
         raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
@@ -921,7 +921,7 @@ def run(apk, scenario):
             break
         time.sleep(1)
     print("Launch focus", focus)
-    if scenario in ("models", "solids", "scenes", "exports", "files", "typing"):
+    if scenario in ("models", "solids", "scenes", "exports", "files", "typing", "colours"):
         shell("run-as", APP, "mkdir", "-p", "files")
         shell("run-as", APP, "touch", "files/tablet-widget-check")
     if scenario == "models":
@@ -946,6 +946,10 @@ def run(apk, scenario):
     screen("01-home", pid)
     if scenario == "hebrew":
         hebrew_scenario(pid)
+        check_crashes(pid)
+        return
+    if scenario == "colours":
+        colour_scenario(pid)
         check_crashes(pid)
         return
     tap("home:sample:0")
@@ -1099,6 +1103,54 @@ def export_scenario(pid, formats=("step", "stl", "3mf", "obj", "glb", "iges")):
         widget_tap(pid, "dialog:cancel")
 
 
+def colour_scenario(pid):
+    # The red ABS case is a checked-in design with a real body appearance.
+    shell("mkdir -p " + shlex.quote(LOCAL))
+    adb("push", "tests/action_matrix/designs/pi-case.sc", LOCAL + "Case.sc")
+    tap("home:saved_files")
+    tap("Case.sc")
+    tap("android:id/button1")
+    wait_for_model()
+    tap("bar:home")
+    tap("home:export")
+    widget_tap(pid, "home:export:obj")
+    name_copy("ColourCase")
+    if native_control("id:include_colours").get("checked") != "true":
+        raise RuntimeError("OBJ material option missing")
+    screen("95-obj-colours", pid)
+    source = adb("exec-out", "cat " + LOCAL + "ColourCase.obj")
+    library = adb("exec-out", "cat " + LOCAL + "ColourCase.mtl")
+    validate_export("obj", source)
+    if b"\nmtllib ColourCase.mtl\n" not in source or b"\nusemtl " not in source or b"\nnewmtl " not in library:
+        raise RuntimeError("The test export needs an actual body material")
+    tap("id:copy_downloads")
+    native_control("text:Open Downloads")
+    if native_control("id:file_name").get("text") != "ColourCase.zip":
+        raise RuntimeError("Wrong colour archive name")
+    screen("96-obj-archive", pid)
+    raw = adb("exec-out", "cat " + PUBLIC + "ColourCase.zip")
+    with ZipFile(io.BytesIO(raw)) as bundle:
+        if (sorted(bundle.namelist()) != ["ColourCase.mtl", "ColourCase.obj"] or bundle.testzip() is not None
+                or bundle.read("ColourCase.obj") != source or bundle.read("ColourCase.mtl") != library):
+            raise RuntimeError("Incomplete colour archive")
+    print("Verified original OBJ and material library in the public ZIP", len(raw))
+    tap("text:Done")
+    tap("bar:home")
+    tap("home:saved_files")
+    tap("ColourCase.obj")
+    tap("id:include_colours")
+    if native_control("id:include_colours").get("checked") != "false":
+        raise RuntimeError("Cannot choose standalone OBJ")
+    screen("97-obj-standalone", pid)
+    single = re.sub(rb"^m(?=tllib )|^u(?=semtl )", b"#", source, flags=re.M)
+    validate_export("obj", single)
+    confirm_download(pid, "ColourCase.obj", single, "98-obj-copy")
+    tap("text:Done")
+    if adb("exec-out", "cat " + LOCAL + "ColourCase.obj") != source or adb("exec-out", "cat " + LOCAL + "ColourCase.mtl") != library:
+        raise RuntimeError("The standalone copy replaced the colour pair")
+    print("Verified standalone mesh and original colour files")
+
+
 def box_stl():
     # A closed 32 x 20 x 12 mm test solid with outward triangle order.
     points = [(x, y, z) for z in (0, 12) for y in (0, 20) for x in (0, 32)]
@@ -1236,8 +1288,14 @@ def model_scenario():
     screen("78-reopened-project", reopened)
     # Share an OBJ into the running activity and cancel. No previous tab is replaced.
     other = incoming_source("Triangle.obj", b"v 0 0 0\nv 0 8 0\nv 8 0 0\nf 1 2 3\n", "model/obj")
+    widget_tap(reopened, "import_edit:solid.scale")
+    wait_widgets(reopened, "dialog:cancel", dialog=1)
     if open_external(other, "model/obj", True) != reopened:
         raise RuntimeError("Sharing a model restarted the process")
+    time.sleep(4)
+    wait_widgets(reopened, "dialog:cancel", missing=("mesh_units:ok",), dialog=1, features=features + 2)
+    screen("78b-share-during-scale", reopened)
+    widget_tap(reopened, "dialog:cancel")
     wait_widgets(reopened, "mesh_units:ok")
     screen("79-share-obj", reopened)
     widget_tap(reopened, "mesh_units:cancel")
