@@ -64,6 +64,7 @@ mod grid_tsv;
 mod history;
 mod history_group;
 pub mod icons;
+pub mod import_edit;
 mod intent;
 /// 3D mouse input independent of how the device is opened: HID report descriptors and reports,
 /// buttons and calibration (`solidcraft-space-mouse`), here so every host that draws with the kit

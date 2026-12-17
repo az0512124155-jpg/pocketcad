@@ -145,6 +145,45 @@ public class DesignFilesTest {
         Path root = Files.createTempDirectory("pc-files-");
         try {
             File folder = root.toFile();
+            for (String ext : Arrays.asList("sc", "scprt", "scasm", "scdwg", "solidcraft", "stp", "STEP", "iges", "igs",
+                    "fcStd", "3dm", "sTL", "3mf", "OBJ", "GLB", "gltf", "usd", "usda", "usdc", "usdz",
+                    "ply", "pcd", "E57", "xyz", "pts", "asc")) {
+                String name = "חלק 10." + ext;
+                check(name.equals(DesignFiles.incomingName(name, "application/octet-stream")), "open model by suffix " + ext);
+            }
+            for (String file : Arrays.asList("secret.json", "app.apk", "part.stl.exe", "picked.zip", "plugin.toml", "design.sc.bak", "x.pdf")) {
+                check(DesignFiles.incomingName(file, "model/stl") == null, "reject unrelated file " + file);
+            }
+            check("part (4).GLTF".equals(DesignFiles.incomingName("part.GLTF (4)", null)), "numbered incoming model");
+            check("picked-file.glb".equals(DesignFiles.incomingName(null, "model/gltf-binary")), "type-only single file");
+            check("picked-file.ply".equals(DesignFiles.incomingName(null, "model/x-ply")), "point cloud by type");
+            check(DesignFiles.incomingName("a".repeat(4096) + ".stl", "model/stl") == null, "overlong provider name refused");
+            String longPart = DesignFiles.incomingName("חלק".repeat(200) + ".STEP", "model/step");
+            check(longPart != null && longPart.endsWith(".STEP") && longPart.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 216,
+                    "long incoming name preserves extension and atomic save room");
+            for (String ext : Arrays.asList("step", "iges", "stl", "3mf", "obj", "glb", "gltf", "usda", "usdz")) {
+                String type = DesignFiles.mediaType("Part." + ext.toUpperCase(Locale.ROOT));
+                check(("picked-file." + ext).equals(DesignFiles.incomingName(null, type)), "incoming type round trip " + ext);
+            }
+            check("application/octet-stream".equals(DesignFiles.mediaType("Draft.sc")), "design uses a private extension");
+            check(DesignFiles.incomingName(null, "application/octet-stream") == null, "unknown type without suffix");
+            check(DesignFiles.incomingName("external", "model/step").equals("external.step"), "provider without extension");
+            check(!DesignFiles.incomingName("../folder/part.STL", "model/stl").contains("/"), "incoming path never escapes");
+            try {
+                DesignFiles.receive(folder, "oversize.glb", new ByteArrayInputStream(new byte[65537]), 65536);
+                throw new AssertionError("oversize stream was accepted");
+            } catch (DesignFiles.TooLarge full) {
+                check(folder.list().length == 0, "oversized incoming stream leaves no partial copy");
+            }
+            try {
+                DesignFiles.receive(folder, "stalled.glb", new InputStream() {
+                    public int read() { return -1; }
+                    public int read(byte[] block, int start, int count) { return 0; }
+                }, 65536);
+                throw new AssertionError("stalled provider was accepted");
+            } catch (IOException stalled) {
+                check(folder.list().length == 0, "stalled provider leaves no partial copy");
+            }
             check("שעון.sc".equals(DesignFiles.withSuffix(" שעון ",".sc")), "localized save name");
             check("Part.v2.stl".equals(DesignFiles.withSuffix("Part.v2.STL",".stl")), "preserve suffix once");
             check(DesignFiles.withSuffix("   ",".sc")==null && DesignFiles.withSuffix(".sc",".sc")==null, "blank refused");

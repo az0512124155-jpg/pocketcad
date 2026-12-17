@@ -4843,6 +4843,7 @@ dependencies = [
  "solidcraft-look",
  "solidcraft-ui-egui",
  "solidcraft-viewport-gpu",
+ "tempfile",
  "ureq",
  "winit",
 ]

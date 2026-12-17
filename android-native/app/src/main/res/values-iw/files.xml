@@ -1,4 +1,7 @@
 <resources>
+    <string name="open_pending">פתיחת קובץ אחר מתבצעת כעת. אפשר לנסות שוב בסיום.</string>
+    <string name="unsupported_model">יש לבחור מודל תלת־ממד נתמך או קובץ של PocketCAD.</string>
+    <string name="model_too_large">יש לבדוק שיש מקום פנוי במכשיר. לקובץ מעל 512 מ״ב השתמשו בפתיחה מתוך PocketCAD.</string>
     <string name="open_failed">לא ניתן לפתוח את הקובץ. בדוק הרשאות ומקום פנוי.</string>
     <string name="no_files">שמור עיצוב או ייצא מודל תחילה.</string>
     <string name="files_title">קבצים שמורים</string>

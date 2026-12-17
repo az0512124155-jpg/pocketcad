@@ -8,6 +8,7 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -39,6 +40,79 @@ public class PocketActivity extends NativeActivity {
     private static void complete(String path) { RESULT.set(path); }
 
     public String takeResult() { return RESULT.take(); }
+
+    // Separate channel from the Open/Save picker. "" means the provider is
+    // still streaming. A completed path is consumed exactly once by Rust.
+    private volatile String incoming;
+
+    public String takeIncoming() {
+        String path = incoming;
+        if (path != null && !path.isEmpty()) incoming = null;
+        return path;
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (state == null) openIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openIntent(intent);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void openIntent(Intent intent) {
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        boolean share = Intent.ACTION_SEND.equals(intent.getAction());
+        if (!share && !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        // Do not keep a model URI in a later launch of this task from Recents.
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        if (incoming != null) { notice(R.string.open_pending); return; }
+        try {
+            Uri uri = share ? intent.getParcelableExtra(Intent.EXTRA_STREAM) : intent.getData();
+            if (share && uri == null && intent.getClipData() != null && intent.getClipData().getItemCount() == 1) {
+                uri = intent.getClipData().getItemAt(0).getUri();
+            }
+            if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+                    || uri.getAuthority() == null || uri.getAuthority().isEmpty()
+                    || (intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0
+                    || checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                         Intent.FLAG_GRANT_READ_URI_PERMISSION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                notice(R.string.open_failed);
+                return;
+            }
+            Uri source = uri;
+            String type = intent.getType();
+            incoming = "";
+            IO.execute(() -> receiveModel(source, type));
+        } catch (RuntimeException failure) {
+            incoming = null;
+            notice(R.string.open_failed);
+        }
+    }
+
+    private void receiveModel(Uri source, String type) {
+        String path = null;
+        try {
+            String name = DesignFiles.incomingName(displayName(source), type);
+            if (name == null) {
+                notice(R.string.unsupported_model);
+                return;
+            }
+            // Enforce a limit while reading, even if the provider reports a
+            // smaller size or supplies a non-terminating pipe.
+            long reserve = 32L << 20;
+            long budget = Math.min(512L << 20, Math.max(0, getFilesDir().getUsableSpace() - reserve));
+            path = importDocument(source, name, budget);
+        } catch (DesignFiles.TooLarge full) {
+            notice(R.string.model_too_large);
+        } catch (IOException | RuntimeException failure) {
+            notice(R.string.open_failed);
+        } finally {
+            incoming = path;
+        }
+    }
 
     private void notice(int message) {
         runOnUiThread(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show());
@@ -98,7 +172,8 @@ public class PocketActivity extends NativeActivity {
             boolean fromPicker = back != null;
             this.saved = saved;
             copyName = saved.copyName(getString(R.string.previous_version));
-            canOpen = fromPicker && saved.original == null && DesignFiles.canOpen(saved.file.getName());
+            canOpen = fromPicker && saved.original == null
+                    && (DesignFiles.canOpen(saved.file.getName()) || DesignFiles.isModel(saved.file.getName()));
             View panel = getLayoutInflater().inflate(R.layout.file_location, null);
             name = panel.findViewById(R.id.file_name);
             details = panel.findViewById(R.id.file_details);
@@ -220,7 +295,7 @@ public class PocketActivity extends NativeActivity {
                 String folder = Environment.DIRECTORY_DOWNLOADS + "/PocketCAD/";
                 String proposed = availableDownloadName(resolver, folder, receipt.copyName);
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, proposed);
-                values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+                values.put(MediaStore.MediaColumns.MIME_TYPE, DesignFiles.mediaType(proposed));
                 values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
                 values.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 created = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
@@ -340,11 +415,15 @@ public class PocketActivity extends NativeActivity {
 
     private String importDocument(Uri uri) throws IOException {
         String name = DesignFiles.importName(displayName(uri));
+        return importDocument(uri, name, Long.MAX_VALUE);
+    }
+
+    private String importDocument(Uri uri, String name, long limit) throws IOException {
         // Editable project sources must survive Android clearing its cache.
         boolean project = DesignFiles.canOpen(DesignFiles.clean(name));
         File parent = project ? imports() : new File(getCacheDir(), "picked");
         try (InputStream in = getContentResolver().openInputStream(uri)) {
-            return DesignFiles.receive(parent, name, in).getAbsolutePath();
+            return DesignFiles.receive(parent, name, in, limit).getAbsolutePath();
         }
     }
 
@@ -432,7 +511,7 @@ public class PocketActivity extends NativeActivity {
         pendingCopy = receipt;
         try {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, receipt.copyName);
+                    .setType(DesignFiles.mediaType(receipt.copyName)).putExtra(Intent.EXTRA_TITLE, receipt.copyName);
             startActivityForResult(intent,COPY_REQUEST);
         } catch (RuntimeException failure) {
             pendingCopy = null;

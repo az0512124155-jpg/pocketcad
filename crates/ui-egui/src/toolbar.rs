@@ -898,6 +898,8 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
         Item::sep(),
         row("export_json", tr!(app, "file_menu.design_json"), "", "export", shown),
     ];
+    #[cfg(target_os = "android")]
+    exports.insert(0, row("export_model", tr!(app, "pocketcad.export_model"), "", "export", shown));
     let plugin_exports = crate::plugin_slots::export_slots(app)
         .into_iter()
         .map(|(format, label)| row(&format!("{PLUGIN_EXPORT}{format}"), &label, "", "export", shown))
@@ -1074,6 +1076,8 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
             }
         }
         "export_glb" => FileAction::Export("glb").run(app),
+        #[cfg(target_os = "android")]
+        "export_model" => crate::home::show_exports(app),
         "export_usd" => FileAction::Export("usd").run(app),
         "export_json" => FileAction::Export("json").run(app),
         "install" => {
@@ -1422,6 +1426,17 @@ fn export_as(app: &mut SolveApp, ext: &str, format: Option<&str>) {
         with_export_writer(app, format.as_deref().unwrap_or(&path), &mut params);
         // GLB only, and not read for the other formats.
         params["hierarchy"] = json!(app.preferences.glb_export_hierarchy);
+        if cfg!(target_os = "android") && (solidcraft_engine::io::is_mesh_path(&path) || solidcraft_engine::io::is_step_path(&path)) {
+            let mut request = crate::file_load::Request::new(&path, crate::file_load::Kind::ExportModel);
+            if let Value::Object(mut options) = params {
+                options.remove("path");
+                request.options = options;
+            }
+            if let Err(error) = crate::file_load::begin_request(app, request) {
+                app.set_status(error, true);
+            }
+            return;
+        }
         // A refused export says why on the status line (`run` reports nothing by itself).
         match app.run("file.export", params) {
             Ok(result) => exported(app, &path, &result),
@@ -1605,8 +1620,13 @@ pub(crate) fn builtin_ribbon_tabs(app: &SolveApp) -> Vec<&'static str> {
 /// Returns `Some(already shown)` when a tab was clicked.
 fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool> {
     let t = Tokens::get();
-    let ids = builtin_ribbon_tabs(app);
-    let labels: Vec<String> = ids.iter().map(|tab| ribbon_label(app, tab)).collect();
+    let mut ids = builtin_ribbon_tabs(app);
+    let mut labels: Vec<String> = ids.iter().map(|tab| ribbon_label(app, tab)).collect();
+    let editing = crate::import_edit::tab(app);
+    if editing.is_some() {
+        ids.insert(0, crate::import_edit::TAB);
+        labels.insert(0, app.tr_by_id("pocketcad.edit_model").to_string());
+    }
     let render = crate::render_workspace::active(app);
     // The application bar may hold the search field instead ([`HeaderLayout`]): the tabs then
     // run to the row's end.
@@ -1628,11 +1648,11 @@ fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool>
                     id,
                     label,
                     accent: crate::workspace::tab_accent(&t, id),
-                    contextual: contextual_tab(app, id),
+                    contextual: *id == crate::import_edit::TAB || contextual_tab(app, id),
                     aliases: tab_aliases(id),
                 })
                 .collect(),
-            active: &app.ui.tab,
+            active: if editing == Some(true) { crate::import_edit::TAB } else { &app.ui.tab },
             // A plus after the last tab opens the toolbar's menu, so tabs can be shown or hidden
             // without knowing about the right-click; it stays when every tab is hidden. The
             // Render workspace's one tab can't be hidden.
@@ -1672,7 +1692,11 @@ fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool>
             ribbon::TabAction::Select { index, already } => {
                 if let Some(tab) = ids.get(index) {
                     clicked = Some(already);
-                    app.ui.tab = tab.to_string();
+                    let model = *tab == crate::import_edit::TAB;
+                    crate::import_edit::activate(app, model);
+                    if !model {
+                        app.ui.tab = tab.to_string();
+                    }
                     // Floating ribbons draw after the viewport. An instant surface switch
                     // needs one more pass too; settled tabs never schedule their own frames.
                     ui.ctx().request_repaint();
@@ -2422,6 +2446,10 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
         let tab_click = ribbon_tabs(app, ui, Rect::from_min_max(pos2(ribbon_left, r.top()), pos2(r.right(), r.top() + TAB_ROW_HEIGHT)));
         if folded {
             crate::scenario::publish_rect("ribbon:folded", r);
+            return tab_click;
+        }
+        let tools_rect = Rect::from_min_max(pos2(ribbon_left, r.top() + TAB_ROW_HEIGHT), r.max);
+        if crate::import_edit::show(app, ui, tools_rect) {
             return tab_click;
         }
         // Panels.

@@ -3,6 +3,44 @@
 use super::*;
 
 #[test]
+fn model_edit_touch_ribbon_keeps_tools_separate() {
+    use crate::import_edit::{Model, show};
+    let ctx = crate::test_support::context();
+    let tools = [
+        ("solid.move", "Move/Copy".to_owned()),
+        ("solid.scale", "Scale".to_owned()),
+        ("mesh.convert", "Convert Mesh".to_owned()),
+        ("mesh.reduce", "Reduce Mesh".to_owned()),
+    ];
+    let name = "Imported body number 931 with a long original file name ".repeat(5);
+    for width in [160., 198., 226., 270., 309., 416., 568., 900., 1160.] {
+        for (more, export, kind) in [("More", "Export", "Mesh"), ("עוד", "ייצוא", "רשת"), ("Mehr", "Exportieren", "Netz")] {
+            let props = Model { name: &name, kind, tools: &tools, more, export, hint: "Convert a closed mesh to edit its faces" };
+            let area = Rect::from_min_size(pos2(96., 116.), vec2(width, 94.));
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1360., 768.))), ..Default::default() };
+            let mut outcome = ctx.run_ui(input, |ui| {
+                solidcraft_ui_registry::clear_handles();
+                assert!(show(ui, area, &props, || panic!("the body menu is closed")).is_none());
+                let targets = solidcraft_ui_registry::rects("import_edit:");
+                for id in ["body", "export", "solid.move"] {
+                    assert!(targets.iter().any(|(key, _)| *key == format!("import_edit:{id}")), "{width} {id}");
+                }
+                for (i, (id, r)) in targets.iter().enumerate() {
+                    assert!(r.width() >= 44. && r.height() >= 44. && area.expand(0.6).contains_rect(*r), "{width} {id} {r:?}");
+                    assert!(!targets[..i].iter().any(|(_, p)| p.intersects(*r)), "{width} {id} {r:?}");
+                }
+                if width > 800. {
+                    assert_eq!(targets.len(), tools.len() + 2);
+                } else if width < 400. {
+                    assert!(targets.iter().any(|(key, _)| key == "import_edit:more"));
+                }
+            });
+            outcome.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
 fn fixed_touch_actions_never_cover_scrollable_tabs() {
     for width in 100..=1400 {
         let row = Rect::from_min_size(egui::pos2(92.0, 12.0), vec2(width as f32, TOUCH_TARGET + 2.0 * CARD_INSET));

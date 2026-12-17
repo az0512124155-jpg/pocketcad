@@ -4673,6 +4673,10 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
         // before its own edge, which is therefore never seen.
         let fade = GridFade::new(app.cam.half_height(), slant, ext, far_reach);
         let (grid, grid_major) = (c4(tk.grid), c4(tk.grid_major));
+        // Single-sample Android GL covers far more pixels per line than Vulkan.
+        // Keep the background subtle without dimming the working sketch plane.
+        let grid_strength =
+            if cfg!(target_os = "android") && app.services.graphics_backend == Some("gl") && sketch_plane.is_none() { 0.26 } else { 1.0 };
         // Near a switch of the spacing the outgoing and incoming levels cross-fade (#9570), each
         // line on its own place on the plane: the grid's centre on each axis, from the plane's
         // origin (the sketch plane's, or the camera frame's).
@@ -4704,7 +4708,7 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
                 let wd = 0.7 + 0.3 * line.major;
                 let base = c + across * t;
                 fade.for_each_piece(t, |s0, s1, alpha| {
-                    let col = grid_color(&mut sc, col, line.major, alpha * line.weight);
+                    let col = grid_color(&mut sc, col, line.major, alpha * line.weight * grid_strength);
                     sc.under_line(w3(base + along * s0), w3(base + along * s1), col, wd);
                 });
             }

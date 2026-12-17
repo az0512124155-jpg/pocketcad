@@ -162,6 +162,7 @@ mod i18n_painted_tests;
 mod i18n_ui_tests;
 pub mod icon_svg;
 pub mod icons;
+mod import_edit;
 pub mod import_options;
 pub mod inference;
 pub mod input_sources;
@@ -999,6 +1000,7 @@ pub struct SolveApp {
     pub(crate) workshop: workshop::State,
     /// What an importer plugin could not carry over from the file it just opened.
     pub(crate) import_report: Option<import_report::Shown>,
+    pub(crate) import_edit: import_edit::State,
     /// A Save or Save As being written on a worker (see [`save_job`]).
     saving: Option<save_job::Saving>,
     host_saves: Vec<save_job::HostSaving>,
@@ -1521,6 +1523,7 @@ impl SolveApp {
             plugin_updates: Default::default(),
             workshop: Default::default(),
             import_report: None,
+            import_edit: import_edit::State::default(),
             saving: None,
             host_saves: Vec::new(),
             host_save_left_dirty: Default::default(),
@@ -5012,6 +5015,23 @@ impl SolveApp {
         self.say_signature(&r);
         self.say_link_open_warning(&r);
         Ok(())
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn ready_for_incoming_model(&self) -> bool {
+        self.recoverable.is_empty()
+            && !self.file_picker_busy()
+            && !self.file_load.busy()
+            && self.session.active_sketch.is_none()
+            && self.session.active_sheet_sketch.is_none()
+            && self.applying.is_none()
+            && self.dialog.is_none()
+            && self.tool.is_none()
+            && self.editing_state.is_none()
+            && self.pending_feature_edit.is_none()
+            && self.mesh_units.is_none()
+            && self.import_options.is_none()
+            && !self.ui.palette_open
     }
 
     pub fn open_path_async(&mut self, path: &str) {

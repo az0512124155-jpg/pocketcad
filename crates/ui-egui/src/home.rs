@@ -1258,7 +1258,47 @@ fn recovery_body(app: &SolveApp) -> start_page::Reviews<'_, FileAction> {
     start_page::Reviews { empty: tr!(app, "home.recovery_empty").into(), items }
 }
 
+pub(crate) fn show_exports(app: &mut SolveApp) {
+    app.home.show(app.session.revision);
+    app.home.section = Section::Export;
+}
+
 fn export_tiles(app: &SolveApp) -> start_page::Tiles<'_, FileAction> {
+    #[cfg(target_os = "android")]
+    let formats = {
+        // file.export omits mesh bodies from the two exact CAD formats.
+        // Show the restriction in the chooser before the destination prompt.
+        let state = app.session.model.state();
+        let has_solid = state.bodies.iter().any(|b| !b.body.is_mesh());
+        let has_mesh = state.bodies.iter().any(|b| b.body.is_mesh());
+        let exact = if has_mesh { "pocketcad.solids_only" } else { "home.export_step_hint" };
+        let mut choices = Vec::new();
+        if has_solid {
+            choices.push(("step", "STEP", Some(exact), FileAction::Export("step")));
+        }
+        if has_solid || has_mesh {
+            choices.extend([
+                ("stl", "STL", Some("pocketcad.export_stl"), FileAction::Export("stl")),
+                ("3mf", "3MF", Some("pocketcad.export_3mf"), FileAction::Export("3mf")),
+                ("obj", "OBJ", Some("pocketcad.export_obj"), FileAction::Export("obj")),
+                ("glb", "GLB", Some("pocketcad.export_glb"), FileAction::Export("glb")),
+            ]);
+            if has_solid {
+                choices.push(("iges", "IGES", Some(exact), FileAction::Export("iges")));
+            }
+            choices.extend([
+                ("3dm", "3DM", Some("pocketcad.export_rhino"), FileAction::Export("3dm")),
+                ("usd", "USD", Some("pocketcad.export_usd"), FileAction::Export("usd")),
+                ("usdz", "USDZ", Some("pocketcad.export_usdz"), FileAction::Export("usdz")),
+                ("mesh", "Mesh", Some("pocketcad.mesh_options"), FileAction::Mesh),
+                ("usda", "USDA", Some("pocketcad.export_usda"), FileAction::Export("usda")),
+                ("usdc", "USDC", Some("pocketcad.export_usdc"), FileAction::Export("usdc")),
+            ]);
+        }
+        choices.extend([("view_dxf", "DXF", None, FileAction::ViewDxf), ("json", "JSON", Some("home.export_json_hint"), FileAction::Export("json"))]);
+        choices
+    };
+    #[cfg(not(target_os = "android"))]
     let formats = [
         ("step", "STEP", Some("home.export_step_hint"), FileAction::Export("step")),
         ("mesh", "Mesh", Some("home.export_mesh_hint"), FileAction::Mesh),

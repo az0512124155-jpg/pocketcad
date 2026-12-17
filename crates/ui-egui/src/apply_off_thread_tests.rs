@@ -727,6 +727,61 @@ fn imported_mesh_for_conversion() -> Harness {
     h
 }
 
+#[test]
+fn pocketcad_model_ribbon_follows_a_conversion_and_undo() {
+    let mut h = imported_mesh_for_conversion();
+    crate::dialogs::cancel(&mut h.app);
+    h.app.preferences.ribbon_labels = true;
+    h.app.preferences.ribbon_tabs_only = false;
+    crate::import_edit::loaded(&mut h.app);
+    h.frames(3);
+    let before = h.app.session.doc.to_json();
+    for id in ["solid.move", "solid.scale", "mesh.reduce"] {
+        h.step(&json!({"click": {"handle": format!("import_edit:{id}")}})).unwrap();
+        let dialog = h.app.dialog.as_ref().unwrap();
+        assert_eq!(dialog.command(), Some(id));
+        assert!(matches!(dialog.inputs[0].items.as_slice(), [solidcraft_engine::Sel::Body {name}] if name == "Mesh"));
+        h.step(&json!({"key":"Escape"})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.session.doc.to_json(), before, "a cancelled {id} changed the design");
+    }
+    h.step(&json!({"click": {"handle": "import_edit:mesh.convert"}})).unwrap();
+    h.step(&json!({"key":"Enter"})).unwrap();
+    until_applied(&mut h);
+    h.frames(3);
+    assert!(crate::scenario::handle_at("import_edit:solid.press_pull").is_some());
+    assert!(crate::scenario::handle_at("import_edit:mesh.convert").is_none());
+    assert!(!h.app.session.model.state().body("Mesh").unwrap().body.is_mesh());
+    for id in ["solid.fillet", "solid.press_pull"] {
+        h.step(&json!({"click": {"handle": format!("import_edit:{id}")}})).unwrap();
+        assert!(h.app.dialog.is_some(), "missing {id} dialog");
+        h.step(&json!({"key":"Escape"})).unwrap();
+        h.frames(2);
+    }
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("import_edit:mesh.convert").is_some());
+    assert!(h.app.session.model.state().body("Mesh").unwrap().body.is_mesh());
+}
+
+#[test]
+fn pocketcad_model_ribbon_respects_body_visibility_locks_and_tabs() {
+    let mut h = imported_mesh_for_conversion();
+    crate::dialogs::cancel(&mut h.app);
+    crate::import_edit::loaded(&mut h.app);
+    assert_eq!(crate::import_edit::tab(&h.app), Some(true));
+    h.app.session.visibility.locked_bodies.push("Mesh".into());
+    assert_eq!(crate::import_edit::tab(&h.app), None);
+    h.app.session.visibility.locked_bodies.clear();
+    h.app.session.visibility.hidden_bodies.push("Mesh".into());
+    assert_eq!(crate::import_edit::tab(&h.app), None);
+    h.app.session.visibility.hidden_bodies.clear();
+    crate::import_edit::activate(&mut h.app, false);
+    assert_eq!(crate::import_edit::tab(&h.app), Some(false));
+    h.app.session = solidcraft_engine::Session::default();
+    assert_eq!(crate::import_edit::tab(&h.app), None);
+}
+
 /// Convert Mesh has no preview but takes seconds on a large mesh: OK computes it beside the
 /// window, which goes on drawing, and applies it once it is in, without evaluating it again.
 #[test]

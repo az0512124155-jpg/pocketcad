@@ -20,6 +20,68 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Files opens a content URI. A Share carries its URI in EXTRA_STREAM,
+                 so the filter that matches it cannot require a data scheme. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:scheme="content" />
+                <data android:mimeType="model/step" />
+                <data android:mimeType="model/stp" />
+                <data android:mimeType="model/iges" />
+                <data android:mimeType="model/stl" />
+                <data android:mimeType="model/obj" />
+                <data android:mimeType="model/3mf" />
+                <data android:mimeType="model/gltf+json" />
+                <data android:mimeType="model/gltf-binary" />
+                <data android:mimeType="model/vnd.usdz+zip" />
+                <data android:mimeType="model/vnd.usd+zip" />
+                <data android:mimeType="model/vnd.usda" />
+                <data android:mimeType="model/vnd.usdc" />
+                <data android:mimeType="model/vnd.usd" />
+                <data android:mimeType="model/x-3dm" />
+                <data android:mimeType="model/ply" />
+                <data android:mimeType="model/x-ply" />
+                <data android:mimeType="application/x-ply" />
+                <data android:mimeType="application/x-step" />
+                <data android:mimeType="application/step" />
+                <data android:mimeType="application/iges" />
+                <data android:mimeType="application/sla" />
+                <data android:mimeType="application/x-stl" />
+                <data android:mimeType="application/x-freecad" />
+                <data android:mimeType="application/vnd.ms-3mfdocument" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="model/step" />
+                <data android:mimeType="model/stp" />
+                <data android:mimeType="model/iges" />
+                <data android:mimeType="model/stl" />
+                <data android:mimeType="model/obj" />
+                <data android:mimeType="model/3mf" />
+                <data android:mimeType="model/gltf+json" />
+                <data android:mimeType="model/gltf-binary" />
+                <data android:mimeType="model/vnd.usdz+zip" />
+                <data android:mimeType="model/vnd.usd+zip" />
+                <data android:mimeType="model/vnd.usda" />
+                <data android:mimeType="model/vnd.usdc" />
+                <data android:mimeType="model/vnd.usd" />
+                <data android:mimeType="model/x-3dm" />
+                <data android:mimeType="model/ply" />
+                <data android:mimeType="model/x-ply" />
+                <data android:mimeType="application/x-ply" />
+                <data android:mimeType="application/x-step" />
+                <data android:mimeType="application/step" />
+                <data android:mimeType="application/iges" />
+                <data android:mimeType="application/sla" />
+                <data android:mimeType="application/x-stl" />
+                <data android:mimeType="application/x-freecad" />
+                <data android:mimeType="application/vnd.ms-3mfdocument" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

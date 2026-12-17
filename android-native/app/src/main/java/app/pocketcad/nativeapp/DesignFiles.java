@@ -39,6 +39,63 @@ final class DesignFiles {
         return name.toLowerCase(Locale.ROOT).matches(".*[.](sc|scprt|scasm|scdwg|solidcraft|json)");
     }
 
+    // A provider can report application/octet-stream for all CAD documents.
+    // Never take a path from the intent or infer a format from an opaque URI.
+    static String incomingName(String supplied, String type) {
+        if (supplied != null && supplied.length() > 4096) return null;
+        String name = importName(supplied);
+        if (name != null && !name.trim().isEmpty()) {
+            String file = clean(name);
+            if (file.lastIndexOf('.') > 0) {
+                if (!isModel(file)) return null;
+                return numbered(file, 0);
+            }
+        }
+        String suffix;
+        switch (type == null ? "" : type.toLowerCase(Locale.ROOT)) {
+            case "model/stl": case "application/sla": case "application/x-stl": suffix = ".stl"; break;
+            case "model/step": case "model/stp": case "application/step": case "application/x-step": suffix = ".step"; break;
+            case "model/iges": case "application/iges": suffix = ".iges"; break;
+            case "model/obj": suffix = ".obj"; break;
+            case "model/3mf": case "application/vnd.ms-3mfdocument": suffix = ".3mf"; break;
+            case "model/gltf-binary": suffix = ".glb"; break;
+            case "model/gltf+json": suffix = ".gltf"; break;
+            case "model/vnd.usd": suffix = ".usd"; break;
+            case "model/vnd.usda": suffix = ".usda"; break;
+            case "model/vnd.usdc": suffix = ".usdc"; break;
+            case "model/vnd.usdz+zip": case "model/vnd.usd+zip": suffix = ".usdz"; break;
+            case "model/x-3dm": suffix = ".3dm"; break;
+            case "application/x-freecad": suffix = ".FCStd"; break;
+            case "model/ply": case "model/x-ply": case "application/x-ply": suffix = ".ply"; break;
+            default: return null;
+        }
+        return numbered(clean(name) + suffix, 0);
+    }
+
+    static boolean isModel(String file) {
+        // A scan opens through doc.open's point-cloud path. It is never
+        // presented as a solid that supports face editing.
+        return file.toLowerCase(Locale.ROOT).matches(".+[.](sc|scprt|scasm|scdwg|solidcraft|step|stp|igs|iges|stl|3mf|obj|glb|gltf"
+                + "|usd|usda|usdc|usdz|3dm|fcstd|ply|pcd|e57|xyz|pts|asc)");
+    }
+
+    // Keep a registered model type when a public copy leaves PocketCAD.
+    // A private design extension has no generic text or JSON association.
+    static String mediaType(String name) {
+        switch (name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT)) {
+            case "step": case "stp": return "model/step";
+            case "iges": case "igs": return "model/iges";
+            case "stl": return "model/stl";
+            case "3mf": return "model/3mf";
+            case "obj": return "model/obj";
+            case "glb": return "model/gltf-binary";
+            case "gltf": return "model/gltf+json";
+            case "usda": return "model/vnd.usda";
+            case "usdz": return "model/vnd.usdz+zip";
+            default: return "application/octet-stream";
+        }
+    }
+
     // MediaStore can append a number AFTER an unknown extension ("part.sc (1)").
     // Choose a free name before inserting, keeping the extension at the end.
     static String numbered(String name, int number) {
@@ -75,7 +132,7 @@ final class DesignFiles {
         int marker = name.lastIndexOf(" (");
         if (marker <= 0 || !name.substring(marker).matches(" \\([0-9]{1,9}\\)")) return name;
         String original = name.substring(0, marker);
-        if (!canOpen(original) && !isExport(original)) return name;
+        if (!canOpen(original) && !isExport(original) && !isModel(original)) return name;
         int dot = original.lastIndexOf('.');
         return original.substring(0, dot) + name.substring(marker) + original.substring(dot);
     }
@@ -158,18 +215,35 @@ final class DesignFiles {
     // Keep the original extension. A fresh folder prevents collisions and interrupted
     // copies from damaging a previously imported design, even across provider accounts.
     static File receive(File parent, String raw, InputStream in) throws IOException {
+        return receive(parent, raw, in, Long.MAX_VALUE);
+    }
+
+    static final class TooLarge extends IOException { }
+
+    static File receive(File parent, String raw, InputStream in, long limit) throws IOException {
         if (in == null) throw new IOException("Missing input stream");
         // Keep space for the atomic writer's temporary name next to the
         // editable copy. The original document keeps its full name.
         String name = clean(raw);
-        if (canOpen(name) || isExport(name)) name = numbered(name, 0);
+        if (canOpen(name) || isExport(name) || isModel(name)) name = numbered(name, 0);
         Files.createDirectories(parent.toPath());
         Path dir = Files.createTempDirectory(parent.toPath(), "open-");
         try {
             Path target = dir.resolve(name);
             // Never list a half-written import, even if the OS ends this process mid-copy.
             Path staging = dir.resolve(".partial");
-            if (Files.copy(in, staging) == 0) throw new IOException("Empty document");
+            long bytes = 0;
+            try (OutputStream out = Files.newOutputStream(staging, StandardOpenOption.CREATE_NEW)) {
+                byte[] block = new byte[65536];
+                int count;
+                while ((count = in.read(block)) != -1) {
+                    if (count <= 0) throw new IOException("Stalled document stream");
+                    if (count > limit - bytes) throw new TooLarge();
+                    out.write(block, 0, count);
+                    bytes += count;
+                }
+            }
+            if (bytes == 0) throw new IOException("Empty document");
             Files.move(staging,target,StandardCopyOption.ATOMIC_MOVE);
             return target.toFile();
         } catch (IOException | RuntimeException failure) {

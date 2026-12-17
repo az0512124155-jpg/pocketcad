@@ -1,4 +1,7 @@
 <resources>
+    <string name="open_pending">Eine Datei wird bereits geöffnet. Bitte danach erneut versuchen.</string>
+    <string name="unsupported_model">Ein unterstütztes 3D-Modell oder eine PocketCAD-Datei wählen.</string>
+    <string name="model_too_large">Freien Speicher prüfen. Dateien über 512 MB direkt in PocketCAD öffnen.</string>
     <string name="open_failed">Datei konnte nicht geöffnet werden. Zugriff und Speicherplatz prüfen.</string>
     <string name="no_files">Zuerst einen Entwurf speichern oder ein Modell exportieren.</string>
     <string name="files_title">Gespeicherte Dateien</string>

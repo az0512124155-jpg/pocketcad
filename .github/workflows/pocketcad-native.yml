@@ -28,6 +28,25 @@ env:
   CARGO_PROFILE_CI_DEBUG: "0"
 
 jobs:
+  model-checks:
+    name: Imported model editor checks
+    if: github.ref == 'refs/heads/tablet-v6' && !startsWith(github.event.head_commit.message, 'Recheck tablet APK ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Size parallel compiles to memory
+        run: scripts/ci/build-jobs.sh 4
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tablet-model-ui
+      - name: Test actual dialogs, body targeting, undo and file jobs
+        run: |
+          cargo test --profile ci -p solidcraft-ui-egui --lib -- --test-threads 2 pocketcad_model_ribbon pocketcad_single_file_job convert_mesh_is_computed_beside_the_window cancelling_convert_mesh_while_it_computes_keeps_the_mesh
+          cargo test --profile ci -p solidcraft-ui-kit --lib -- model_edit_touch_ribbon
+
   native-lib:
     name: Native library (${{ matrix.abi }})
     if: github.ref != 'refs/heads/tablet-v6' || !startsWith(github.event.head_commit.message, 'Recheck tablet APK ')
@@ -145,7 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [files, views, exports, locations, hebrew, compat, typing, recovery, large]
+        scenario: [files, views, exports, locations, hebrew, compat, typing, recovery, large, models, solids, scenes]
     steps:
       - uses: actions/checkout@v4
       # A screen-test-only revision can reuse a signed build with the same app

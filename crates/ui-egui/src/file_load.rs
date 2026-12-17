@@ -58,6 +58,8 @@ pub enum Kind {
     ExportDxf,
     /// Save the selected bodies as meshes on the file worker.
     ExportMesh,
+    /// Export a single 3D file from a snapshot without obstructing touch input.
+    ExportModel,
     /// Export a sheet of the open drawing to a file or a control-channel reply.
     ExportSheet,
     /// Read the active design's linked designs again (`component.update_links`, with the
@@ -71,7 +73,7 @@ impl Kind {
     /// An export: it runs on a copy of the design, never adopts the worker's session, and once it has
     /// published its file it is finished, whatever a late Cancel says.
     fn exports(&self) -> bool {
-        matches!(self, Kind::ExportDxf | Kind::ExportMesh | Kind::ExportSheet)
+        matches!(self, Kind::ExportDxf | Kind::ExportMesh | Kind::ExportModel | Kind::ExportSheet)
     }
 }
 
@@ -233,6 +235,7 @@ impl Request {
             Kind::Recover { id, dir } => ("doc.recover", json!({"id": id, "dir": dir, "linked_bodies": "folder"})),
             Kind::ExportDxf => ("file.export_view_dxf", Value::Object(self.options.clone())),
             Kind::ExportMesh => ("file.save_mesh", self.params()),
+            Kind::ExportModel => ("file.export", self.params()),
             // Printing writes the whole drawing's PDF that asks for actual size.
             Kind::ExportSheet if self.print => ("drawing.print", Value::Object(self.options.clone())),
             Kind::ExportSheet => ("drawing.export", Value::Object(self.options.clone())),
@@ -720,7 +723,7 @@ pub(crate) struct FileOperation {
 /// The long work inside one feature the running request is in (a large STEP file read), if any.
 fn work(r: &Running) -> Option<(&'static str, usize, usize)> {
     let phase = r.phase.load(Ordering::Relaxed);
-    r.work().filter(|(_, d, t)| matches!(r.request.kind, Kind::ExportDxf | Kind::ExportMesh) || (phase == 0 && d < t))
+    r.work().filter(|(_, d, t)| matches!(r.request.kind, Kind::ExportDxf | Kind::ExportMesh | Kind::ExportModel) || (phase == 0 && d < t))
 }
 
 fn steps(r: &Running) -> Option<(usize, usize)> {
@@ -934,7 +937,7 @@ pub fn begin_request(app: &mut SolveApp, mut request: Request) -> Result<(), Str
                 }
                 r
             }
-            Kind::ExportDxf | Kind::ExportMesh | Kind::ExportSheet => {
+            Kind::ExportDxf | Kind::ExportMesh | Kind::ExportModel | Kind::ExportSheet => {
                 let (command, params) = request.command();
                 let r = app.run(command, params);
                 if let Ok(reply) = &r {
@@ -959,6 +962,11 @@ pub fn begin_request(app: &mut SolveApp, mut request: Request) -> Result<(), Str
 }
 
 fn report_export(app: &mut SolveApp, request: &Request, result: &Value) {
+    if request.kind == Kind::ExportModel {
+        // Keep the file.export warnings and offer the finished file exactly once.
+        crate::toolbar::exported(app, &request.path, result);
+        return;
+    }
     // Only the foreground export chosen by the user should prompt for a device copy.
     // Printed sheets, replies, control-channel and assistant requests have their own destinations.
     #[cfg(target_os = "android")]
@@ -1353,13 +1361,13 @@ fn start(app: &mut SolveApp) {
     // Drawing exports need the sheet as shown, including deferred views.
     let mut scratch = if matches!(request.kind, Kind::ExportDxf | Kind::ExportSheet) {
         app.session.scratch_as_shown()
-    } else if insert || update || request.kind == Kind::ExportMesh {
+    } else if insert || update || matches!(request.kind, Kind::ExportMesh | Kind::ExportModel) {
         app.session.scratch()
     } else {
         Session::default()
     };
     // Save the positions shown by a motion preview, as the direct export does.
-    if request.kind == Kind::ExportMesh {
+    if matches!(request.kind, Kind::ExportMesh | Kind::ExportModel) {
         scratch.pending_poses.clone_from(&app.session.pending_poses);
     }
     // A view DXF without planes of its own is cut by the Section Analysis on show (#22913).
@@ -2284,7 +2292,8 @@ fn quiet(app: &SolveApp, r: &Running) -> bool {
 fn landing(app: &SolveApp, r: &Running) -> Land {
     let Some(job) = r.ready.as_ref() else { return Land::Wait };
     // An in-memory sheet reply is for the snapshot the worker started with.
-    if r.cancelled() || job.is_err() || matches!(r.request.kind, Kind::ExportDxf | Kind::ExportMesh) || r.request.sheet_in_reply() {
+    if r.cancelled() || job.is_err() || matches!(r.request.kind, Kind::ExportDxf | Kind::ExportMesh | Kind::ExportModel) || r.request.sheet_in_reply()
+    {
         return Land::Now;
     }
     if app.preferences.file_operations_wait {
@@ -2598,6 +2607,9 @@ fn land_now(app: &mut SolveApp, mut running: Running) {
                         }
                     }
                     app.home.open = false;
+                    if cfg!(target_os = "android") && request.reply.is_none() && request.chat_turn.is_none() {
+                        crate::import_edit::loaded(app);
+                    }
                     crate::frame_watch::step(app, "adopt the design");
                     // Shown as its bodies are meshed, framed from their outlines meanwhile; its Home
                     // picture is drawn once they all are.
@@ -2847,7 +2859,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     });
     // Anchored at its top: the card grows downwards (the saved preview) and Cancel stays put.
     let top = egui::pos2(centre.x, (centre.y - 120.0).max(cover.top() + 8.0));
-    let title = if cancelled && r.request.kind == Kind::ExportMesh {
+    let title = if cancelled && matches!(r.request.kind, Kind::ExportMesh | Kind::ExportModel) {
         tr!("file_load.stopping")
     } else if cancelled && export {
         solidcraft_ui_text::tr_label("dxf.cancelling")
@@ -2860,6 +2872,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             Kind::Recover { .. } => "file_load.recovering",
             Kind::ExportDxf => "dxf.exporting",
             Kind::ExportMesh => "cmd.file_save_mesh",
+            Kind::ExportModel => "pocketcad.exporting",
             Kind::ExportSheet => "drawing_export.exporting",
             Kind::UpdateLinks => "file_load.updating_links",
             Kind::ReloadCloud => "file_load.reloading_cloud",
@@ -2869,7 +2882,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         Kind::Insert | Kind::InsertDesign => "import",
         Kind::Open => "open",
         Kind::Recover { .. } => "restore",
-        Kind::ExportDxf | Kind::ExportMesh | Kind::ExportSheet => "export",
+        Kind::ExportDxf | Kind::ExportMesh | Kind::ExportModel | Kind::ExportSheet => "export",
         Kind::UpdateLinks => "update",
         Kind::ReloadCloud => "import",
     };
@@ -2902,7 +2915,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 let (labels, current, detail) = load_steps(cad, phase, r.progress.work(), (done, total));
                 let labels = labels.map(solidcraft_ui_text::tr_by_id);
                 ui_kit::steps(ui, "file_load", &labels, current, detail.as_deref());
-            } else if r.request.kind != Kind::ExportMesh || cancelled || work.is_some() {
+            } else if !matches!(r.request.kind, Kind::ExportMesh | Kind::ExportModel) || cancelled || work.is_some() {
                 let status = if cancelled && export {
                     solidcraft_ui_text::tr_label("dxf.cancel_wait").to_string()
                 } else if cancelled {
@@ -2969,6 +2982,17 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pocketcad_single_file_job_keeps_the_model_export_options() {
+        let mut request = Request::new("Unit.glb", Kind::ExportModel);
+        request.options.insert("hierarchy".into(), json!(false));
+        let (id, params) = request.command();
+        assert!(request.kind.exports());
+        assert!(!request.insert());
+        assert_eq!(id, "file.export");
+        assert_eq!(params, json!({"path":"Unit.glb", "hierarchy":false}));
+    }
 
     /// A board picked in a design that is no longer the one being worked in is refused, and a
     /// board picked in the design being worked in goes in: the browser's rule, which the window

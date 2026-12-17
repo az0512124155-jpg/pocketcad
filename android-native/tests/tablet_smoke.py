@@ -55,7 +55,17 @@ TARGETS = {
     "home:save_as": (20, 938, 476, 1026),
     "home:export": (20, 1030, 476, 1118),
     "home:export:step": (576, 337, 1192, 505),
-    "home:export:mesh": (1220, 337, 1836, 505),
+    "home:export:stl": (1220, 337, 1836, 505),
+    "home:export:3mf": (1864, 337, 2480, 505),
+    "home:export:obj": (576, 533, 1192, 701),
+    "home:export:glb": (1220, 533, 1836, 701),
+    "home:export:iges": (1864, 533, 2480, 701),
+    "home:export:3dm": (576, 729, 1192, 897),
+    "home:export:usd": (1220, 729, 1836, 897),
+    "home:export:usdz": (1864, 729, 2480, 897),
+    "home:export:mesh": (576, 925, 1192, 1093),
+    "home:export:usda": (1220, 925, 1836, 1093),
+    "home:export:usdc": (1864, 925, 2480, 1093),
     # 390 x 844 points at the same density, with the rail folded.
     "home:files": (373, 868, 593, 956),
     "phone:save": (192, 4, 280, 92),
@@ -149,6 +159,39 @@ def screen(name, pid, dimensions=(2560, 1600)):
         raise RuntimeError(f"Wrong surface dimensions for {name}")
     (OUTPUT / f"{name}.png").write_bytes(png)
     print("Captured", name, dimensions)
+
+
+def current_widgets(pid):
+    log = adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I").decode("utf8", "replace")
+    line = next((s.split("Tablet controls ", 1)[1] for s in reversed(log.splitlines()) if "Tablet controls " in s), "")
+    return dict(item.split("=", 1) for item in line.split() if "=" in item)
+
+
+def wait_widgets(pid, *names, missing=(), **values):
+    for _ in range(50):
+        data = current_widgets(pid)
+        if (all(key in data for key in names) and not any(key in data for key in missing)
+                and all(data.get(key) == str(value) for key, value in values.items())):
+            return data
+        if shell("pidof", APP, "||", "true") != pid:
+            raise RuntimeError("PocketCAD exited while waiting for " + str(names))
+        time.sleep(1)
+    raise RuntimeError(f"Missing live controls {names} or state {values}. Last widget tree {data}")
+
+
+def widget_tap(pid, name):
+    # Observe the real egui widget for this exact file, not a screen-derived guess.
+    wait_widgets(pid, name)
+    time.sleep(1.5)
+    current = wait_widgets(pid, name)
+    point = tuple(map(int, current[name].split(",")))
+    surface = next(node for node in tree() if node.get("resource-id") == "android:id/content")
+    x, y, right, bottom = bounds(surface)
+    if not (x <= point[0] < right and y <= point[1] < bottom):
+        raise RuntimeError(f"Clipped control {name} at {point}")
+    print("Tap live", name, point)
+    shell("input", "swipe", *map(str, point + point), "105")
+    time.sleep(2)
 
 
 def pixels(width, height):
@@ -270,10 +313,13 @@ def typing_scenario(pid):
         return {(u, v) for v in range(y + top + 8, y + bottom - 8)
                 for u in range(x + left, x + right - 8) if picture[4 * (v * 2560 + u) + 1] < 130}
     def text_only():
-        # The insertion cursor blinks. Keep just pixels present in two frames.
-        first = ink()
-        time.sleep(0.65)
-        return first & ink()
+        # The caret is 38 pixels tall and can remain on for two slow frames.
+        # These lowercase letters cover at most 20 pixels in any column.
+        points = ink()
+        heights = {}
+        for u, _ in points:
+            heights[u] = heights.get(u, 0) + 1
+        return {(u, v) for u, v in points if heights[u] < 30}
     def stale_count():
         return adb("logcat", "-d", "-s", "InputDispatcher:I").lower().count(b"stale")
 
@@ -291,19 +337,23 @@ def typing_scenario(pid):
     print("InputDispatcher stale records during shell text", dropped)
     screen("69-shell-text", pid)
     tap("palette:clear")
+    wait_widgets(pid, letters=0)
     tap("palette:editor")
     fast_keys(word)
     time.sleep(3)
     screen("70-typing-fast", pid)
-    time.sleep(12)
+    wait_widgets(pid, letters=len(word))
+    time.sleep(3)
     fast = text_only()
     screen("71-typing-settled", pid)
     tap("palette:clear")
+    wait_widgets(pid, letters=0)
     tap("palette:editor")
     for letter in word:
         shell("input", "text", letter)
         time.sleep(2)
-    time.sleep(7)
+    wait_widgets(pid, letters=len(word))
+    time.sleep(3)
     slow = text_only()
     screen("72-typing-spaced", pid)
     overlap = len(fast & slow) / max(1, len(fast | slow))
@@ -604,6 +654,11 @@ def edit_and_save(pid, local, previous, download):
     # Exercise the actual command search and Save on an existing, reopened
     # document. The download is a snapshot and must not be silently replaced.
     box_preview(pid)
+    state = wait_widgets(pid, "dialog:ok", "dialog:cancel", dialog=1)
+    # The model's temporary hover tint can change on the way back. Compare
+    # the dialog and all of its fields, including the proposed dimensions.
+    panel = (2030, 720, 2532, 1507)
+    draft = canvas(panel)
     before = canvas()
     tap("bar:action:0")
     time.sleep(4)
@@ -611,8 +666,9 @@ def edit_and_save(pid, local, previous, download):
     require_change(before, canvas(), "Save with an unconfirmed preview shows a question")
     shell("input", "keyevent", "KEYCODE_ENTER")
     time.sleep(5)
+    wait_widgets(pid, "dialog:ok", "dialog:cancel", dialog=1, features=state["features"])
     screen("24c-return-to-tool", pid)
-    require_change(before, canvas(), "Default returns to the open tool", False)
+    require_change(draft, canvas(panel), "Default returns to the same tool and values", False)
     if adb("exec-out", "cat " + shlex.quote(local)) != previous:
         raise RuntimeError("Returning to the tool saved a different project")
     if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
@@ -834,7 +890,8 @@ def compatibility_scenario(pid):
 
 
 def run(apk, scenario):
-    if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat", "typing", "recovery", "large"):
+    if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat", "typing", "recovery", "large",
+                        "models", "solids", "scenes"):
         raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
@@ -864,6 +921,12 @@ def run(apk, scenario):
             break
         time.sleep(1)
     print("Launch focus", focus)
+    if scenario in ("models", "solids", "scenes", "exports", "files", "typing"):
+        shell("run-as", APP, "mkdir", "-p", "files")
+        shell("run-as", APP, "touch", "files/tablet-widget-check")
+    if scenario == "models":
+        model_scenario()
+        return
     if scenario == "large":
         shell("settings", "put", "system", "font_scale", "1.3")
     if scenario in ("hebrew", "large"):
@@ -888,6 +951,14 @@ def run(apk, scenario):
     tap("home:sample:0")
     wait_for_model()
     screen("02-model", pid)
+    if scenario == "solids":
+        solid_scenario(pid)
+        check_crashes(pid)
+        return
+    if scenario == "scenes":
+        export_scenario(pid, ["3dm", "usd", "usdz", "usda", "usdc"])
+        check_crashes(pid)
+        return
     if scenario == "typing":
         typing_scenario(pid)
         check_crashes(pid)
@@ -957,22 +1028,59 @@ def validate_export(ext, data):
         if not count or len(data) != 84 + 50 * count:
             raise RuntimeError("Binary STL triangles missing or truncated")
         print("Verified STL triangles", count)
+    elif ext == "3mf":
+        with ZipFile(io.BytesIO(data)) as package:
+            if package.testzip() is not None or "[Content_Types].xml" not in package.namelist():
+                raise RuntimeError("Damaged 3MF package")
+            model = next((f for f in package.namelist() if f.lower().endswith(".model")), None)
+            if not model:
+                raise RuntimeError("Missing 3MF model")
+            root = ElementTree.fromstring(package.read(model))
+            if not root.findall(".//{*}vertex") or not root.findall(".//{*}triangle"):
+                raise RuntimeError("Missing 3MF geometry")
+    elif ext == "obj":
+        if not re.search(rb"^v\s+[-+.\d]", data, re.M) or not re.search(rb"^f\s+\d+", data, re.M):
+            raise RuntimeError("No mesh faces in OBJ")
+    elif ext == "glb":
+        if len(data) < 28 or struct.unpack_from("<4sII", data) != (b"glTF", 2, len(data)):
+            raise RuntimeError("Missing glTF binary header")
+        n, tag = struct.unpack_from("<I4s", data, 12)
+        if tag != b"JSON" or n + 28 > len(data):
+            raise RuntimeError("Truncated glTF document")
+        model = json.loads(data[20:20+n])
+        if not model.get("meshes") or not model.get("accessors") or not model.get("scenes"):
+            raise RuntimeError("GLB does not contain a model")
+    elif ext == "iges":
+        records = [line[72:73] for line in data.splitlines() if len(line) >= 80]
+        if not records or records[0] != b"S" or records[-1] != b"T" or not set(b"SGDPT") <= set(b"".join(records)):
+            raise RuntimeError("Incomplete IGES document")
+    elif ext == "3dm":
+        if not data.startswith(b"3D Geometry File Format") or len(data) < 1024:
+            raise RuntimeError("Missing Rhino 3DM header or body")
+    elif ext in ("usd", "usda", "usdc"):
+        if len(data) < 128 or not data.startswith(b"#usda" if ext == "usda" else b"PXR-USDC"):
+            raise RuntimeError(f"Wrong OpenUSD encoding for {ext}")
+    elif ext == "usdz":
+        with ZipFile(io.BytesIO(data)) as package:
+            if package.testzip() is not None or not package.namelist():
+                raise RuntimeError("Damaged USDZ file")
+            first = package.read(package.namelist()[0])
+            if not first.startswith((b"PXR-USDC", b"#usda")):
+                raise RuntimeError("Missing USDZ root layer")
     else:
         raise RuntimeError("No file format check for this type")
 
 
-def export_scenario(pid):
-    for ext, tile in (("step", "step"), ("stl", "mesh")):
+def export_scenario(pid, formats=("step", "stl", "3mf", "obj", "glb", "iges")):
+    for ext in formats:
         tap("bar:home")
         tap("home:export")
         screen("30-" + ext + "-formats", pid)
-        tap("home:export:" + tile)
-        if ext == "stl":
-            time.sleep(4)
-            screen("31-mesh-options", pid)
-            shell("input", "keyevent", "KEYCODE_ENTER")
+        widget_tap(pid, "home:export:" + ext)
         native_control("android:id/button1")
         stem = "TabletPlate"
+        # Separate basenames let the Downloads scanner keep every format.
+        stem += "Test" + ext.upper()
         name_copy(stem)
         native_control("text:Done")
         screen("32-" + ext + "-saved", pid)
@@ -982,6 +1090,200 @@ def export_scenario(pid):
         confirm_download(pid, filename, data, "33-" + ext + "-download")
         tap("text:Done")
         time.sleep(3)
+    if "stl" in formats:
+        tap("bar:home")
+        tap("home:export")
+        widget_tap(pid, "home:export:mesh")
+        wait_widgets(pid, "dialog:ok", dialog=1)
+        screen("31-mesh-options", pid)
+        widget_tap(pid, "dialog:cancel")
+
+
+def box_stl():
+    # A closed 32 x 20 x 12 mm test solid with outward triangle order.
+    points = [(x, y, z) for z in (0, 12) for y in (0, 20) for x in (0, 32)]
+    triangles = bytearray()
+    for a, b, c, d in ((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4),
+                       (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)):
+        for i, j, k in ((a, b, c), (a, c, d)):
+            triangles += struct.pack("<12fH", 0, 0, 0, *points[i], *points[j], *points[k], 0)
+    return bytes(80) + struct.pack("<I", 12) + triangles
+
+
+def dimensions(data):
+    validate_export("stl", data)
+    points = [struct.unpack_from("<3f", data, start + offset)
+              for start in range(84, len(data), 50) for offset in (12, 24, 36)]
+    return sorted(round(max(axis) - min(axis), 3) for axis in zip(*points))
+
+
+def incoming_source(name, content, mime):
+    if not re.fullmatch(r"[A-Za-z0-9.]+", name):
+        raise ValueError("Expected an isolated test filename")
+    base = "content://media/external_primary/downloads"
+    result = shell("content", "insert", "--uri", base, "--bind", "_display_name:s:" + name,
+                   "--bind", "mime_type:s:" + mime, "--bind", "relative_path:s:Download/")
+    rows = shell("content", "query", "--uri", base, "--projection", "_id:_display_name")
+    match = re.search(r"_id=(\d+), _display_name=" + re.escape(name) + r"(?:$|,)", rows, re.M)
+    if not match:
+        raise RuntimeError("Could not prepare the test model " + str((result, rows)))
+    uri = base + "/" + match[1]
+    subprocess.run(["adb", "-s", "emulator-5554", "exec-in", "content", "write", "--uri", uri],
+                   input=content, timeout=35, check=True)
+    if adb("exec-out", "content read --uri " + uri) != content:
+        raise RuntimeError("The input provider did not preserve the model")
+    return uri
+
+
+def open_external(uri, mime, share=False):
+    args = ["-a", "android.intent.action." + ("SEND" if share else "VIEW"), "-t", mime,
+            "-p", APP, "-d", uri, "--grant-read-uri-permission"]
+    if share:
+        args += ["--eu", "android.intent.extra.STREAM", uri]
+    # No explicit component: the installed manifest must resolve the intent.
+    result = shell("am", "start", "-W", *args)
+    print("Android external open", result)
+    if "Error" in result or "Exception" in result:
+        raise RuntimeError("The supported model did not resolve to PocketCAD")
+    return shell("pidof", APP)
+
+
+def scale_twice(pid, expected):
+    widget_tap(pid, "import_edit:solid.scale")
+    wait_widgets(pid, "dialog:ok", dialog=1)
+    screen("72-scale-preview", pid)
+    # The sole numeric field takes initial keyboard focus. Keep the soft
+    # keyboard down and supply the factor with a hardware key.
+    shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+    time.sleep(1)
+    shell("input", "keyevent", "KEYCODE_2")
+    time.sleep(3)
+    screen("73-scale-factor", pid)
+    widget_tap(pid, "dialog:ok")
+    wait_widgets(pid, "import_edit:body", features=expected + 1, dialog=0)
+    print("Confirmed 2x Scale as a new history feature")
+
+
+def edited_export(pid, ext, stem):
+    widget_tap(pid, "import_edit:export")
+    widget_tap(pid, "home:export:" + ext)
+    native_control("android:id/button1")
+    name_copy(stem)
+    native_control("text:Done")
+    filename = stem + "." + ext
+    data = adb("exec-out", "cat " + shlex.quote(LOCAL + filename))
+    validate_export(ext, data)
+    confirm_download(pid, filename, data, "74-edited-" + ext)
+    tap("text:Done")
+    return data
+
+
+def model_scenario():
+    source = box_stl()
+    uri = incoming_source("Part.stl", source, "model/stl")
+    pid = open_external(uri, "model/stl")
+    wait_for_screen(pid)
+    wait_widgets(pid, "mesh_units:ok")
+    screen("70-cold-stl", pid)
+    widget_tap(pid, "mesh_units:ok")
+    widgets = wait_widgets(pid, "import_edit:mesh.convert", "import_edit:solid.scale", "import_edit:mesh.reduce")
+    features = int(widgets["features"])
+    if not features:
+        raise RuntimeError("Missing original mesh")
+    time.sleep(4)
+    screen("71-edit-mesh", pid)
+    widget_tap(pid, "import_edit:mesh.reduce")
+    wait_widgets(pid, "dialog:cancel", dialog=1)
+    screen("71a-reduce", pid)
+    widget_tap(pid, "dialog:cancel")
+    wait_widgets(pid, "import_edit:solid.scale", features=features)
+    scale_twice(pid, features)
+    scaled = edited_export(pid, "stl", "ScaledPart")
+    if dimensions(scaled) != [24, 40, 64]:
+        raise RuntimeError("Scale did not reach the export " + str(dimensions(scaled)))
+    print("Verified real dimensions before/after", dimensions(source), dimensions(scaled))
+    widget_tap(pid, "import_edit:mesh.convert")
+    wait_widgets(pid, "dialog:ok", dialog=1)
+    time.sleep(4)
+    screen("75-convert-options", pid)
+    widget_tap(pid, "dialog:ok")
+    wait_widgets(pid, "import_edit:solid.press_pull", missing=("import_edit:mesh.convert",), features=features + 2)
+    screen("76-converted", pid)
+    shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_Z")
+    wait_widgets(pid, "import_edit:mesh.convert", features=features + 1)
+    screen("76a-undo", pid)
+    shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_Y")
+    wait_widgets(pid, "import_edit:solid.press_pull", features=features + 2)
+    edited_export(pid, "step", "ConvertedPart")
+    tap("bar:action:0")
+    native_control("android:id/button1")
+    name_copy("MeshProject")
+    native_control("text:Done")
+    saved = adb("exec-out", "cat " + LOCAL + "MeshProject.sc")
+    doc = read_design(saved)
+    history = [item["type"].lower().replace("_", "") for item in doc["features"]]
+    print("Saved model history", history)
+    if not {"meshimport", "scale", "meshconvert"}.issubset(history):
+        raise RuntimeError("Saved project lost its editable history")
+    confirm_download(pid, "MeshProject.sc", saved, "77-editable-project")
+    tap("text:Done")
+    reopened = restart(pid)
+    tap("bar:home")
+    tap("home:saved_files")
+    tap("MeshProject.sc")
+    tap("android:id/button1")
+    wait_widgets(reopened, "import_edit:solid.press_pull", features=features + 2)
+    screen("78-reopened-project", reopened)
+    # Share an OBJ into the running activity and cancel. No previous tab is replaced.
+    other = incoming_source("Triangle.obj", b"v 0 0 0\nv 0 8 0\nv 8 0 0\nf 1 2 3\n", "model/obj")
+    if open_external(other, "model/obj", True) != reopened:
+        raise RuntimeError("Sharing a model restarted the process")
+    wait_widgets(reopened, "mesh_units:ok")
+    screen("79-share-obj", reopened)
+    widget_tap(reopened, "mesh_units:cancel")
+    wait_widgets(reopened, "import_edit:solid.press_pull", missing=("mesh_units:ok",), features=features + 2)
+    if adb("exec-out", "content read --uri " + uri) != source:
+        raise RuntimeError("Import or Save replaced the user's STL")
+    check_crashes(pid, reopened)
+
+
+def solid_scenario(pid):
+    # Use real STEP output and the public content resolver to open it while
+    # another design is active. Its preview and its source must survive.
+    export_scenario(pid, ["step"])
+    data = adb("exec-out", "cat " + PUBLIC + "TabletPlateTestSTEP.step")
+    uri = incoming_source("Editable.step", data, "application/octet-stream")
+    if open_external(uri, "application/octet-stream") != pid:
+        raise RuntimeError("A second task replaced the original design")
+    wait_widgets(pid, "import_options:ok")
+    screen("80-step-options", pid)
+    widget_tap(pid, "import_options:ok")
+    live = wait_widgets(pid, "import_edit:solid.press_pull", "import_edit:solid.fillet", "import_edit:solid.move")
+    before = int(live["features"])
+    time.sleep(4)
+    screen("81-step-tools", pid)
+    for command in ["solid.move", "solid.fillet", "solid.press_pull"]:
+        widget_tap(pid, "import_edit:" + command)
+        wait_widgets(pid, "dialog:cancel", dialog=1)
+        screen("82-" + command, pid)
+        widget_tap(pid, "dialog:cancel")
+        wait_widgets(pid, "import_edit:body", features=before, dialog=0)
+    scale_twice(pid, before)
+    edited_export(pid, "glb", "Enlarged")
+    if adb("exec-out", "content read --uri " + uri) != data:
+        raise RuntimeError("Modifying an imported design changed the STEP")
+    shell("wm", "size", "780x1688")
+    time.sleep(8)
+    wait_widgets(pid, "import_edit:more", "import_edit:solid.move")
+    screen("83-edit-phone", pid, (780, 1688))
+    widget_tap(pid, "import_edit:more")
+    screen("84-edit-more", pid, (780, 1688))
+    shell("input", "keyevent", "KEYCODE_BACK")
+    shell("wm", "size", "2560x1600")
+    time.sleep(7)
+    shell("am", "start", "-W", "-a", "android.settings.APPLICATION_DETAILS_SETTINGS", "-d", "package:" + APP)
+    time.sleep(3)
+    (OUTPUT / "85-android-icon.png").write_bytes(adb("exec-out", "screencap", "-p"))
 
 
 def copy_through_files(pid, filename, source):
@@ -1144,6 +1446,9 @@ if __name__ == "__main__":
         # Clean, disposable images only. Keep the app's process and window
         # lifecycle evidence even when the native logger never starts.
         for name, args in [
+            ("native", ("logcat", "-b", "crash", "-d")),
+            ("renderer", ("logcat", "-d", "-s", "RustStdoutStderr", "RustStdout", "RustStderr",
+                          "android-activity", "NativeActivity", "AndroidRuntime", "EGL_emulation", "wgpu")),
             ("lifecycle", ("logcat", "-d", "-s", "ActivityManager", "ActivityTaskManager", "WindowManager",
                            "NativeActivity", "AndroidRuntime", "InputDispatcher", "BufferQueueProducer", "libEGL", "vulkan", "libc")),
             ("threads", ("shell", "ps", "-A", "-T", "-o", "PID,TID,STAT,WCHAN,NAME")),

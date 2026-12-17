@@ -44,6 +44,14 @@ fn android_main(app: AndroidApp) {
     // Settings live in the app's private folder; saved designs and exports in its own folder on
     // the shared storage (Android/data/<package>/files/PocketCAD), which a computer sees over USB.
     let data = app.internal_data_path();
+    // The Rhino writer stages anonymous files. Android's system temp path
+    // can be outside the app sandbox. Keep scratch files out of Saved files
+    // and leave the process environment alone, even on activity recreation.
+    if let Some(private) = data.as_deref()
+        && !tempfile::env::temp_dir().starts_with(private)
+    {
+        let _ = tempfile::env::override_temp_dir(private);
+    }
     let external = app.external_data_path();
     let files = external.iter().chain(data.iter().filter(|path| Some(*path) != external.as_ref())).map(|path| path.join("PocketCAD")).collect();
     let picker_app = app.clone();
@@ -62,6 +70,8 @@ fn android_main(app: AndroidApp) {
 }
 
 struct Pocket {
+    #[cfg(target_arch = "x86_64")]
+    checks: Option<String>,
     window: AndroidApp,
     app: SolveApp,
     save_error: Rc<RefCell<Option<String>>>,
@@ -163,6 +173,8 @@ impl Pocket {
         // The empty design takes Units of new designs, as in the other apps.
         solidcraft_ui_egui::prefs::apply_new_design(&mut app);
         Self {
+            #[cfg(target_arch = "x86_64")]
+            checks: window.internal_data_path().filter(|p| p.join("tablet-widget-check").is_file()).map(|_| String::new()),
             window,
             app,
             save_error,
@@ -224,23 +236,24 @@ fn launch_picker(app: &AndroidApp, picker: Picker<'_>) -> Option<()> {
     .ok()
 }
 
-/// Asks `PocketActivity.takeResult()`: None while the user is choosing; Some(None) when cancelled
-/// (or when the call fails); Some(Some(path)) with the copied file.
+/// The picker and Android's Open with/Share have independent single-use answers.
+/// For an incoming model, null means idle and an empty string means still copying.
 #[allow(unsafe_code)]
-fn take_picked(app: &AndroidApp) -> Option<Option<String>> {
+fn take_picked(app: &AndroidApp, incoming: bool) -> Option<Option<String>> {
     // SAFETY: as in `launch_picker`.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
     vm.attach_current_thread(|env| -> jni::errors::Result<Option<Option<String>>> {
         // SAFETY: as in `launch_picker`.
         let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-        let value = env.call_method(&activity, jni_str!("takeResult"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        let method = if incoming { jni_str!("takeIncoming") } else { jni_str!("takeResult") };
+        let value = env.call_method(&activity, method, jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
         if value.is_null() {
             return Ok(None);
         }
         let text = env.cast_local::<JString>(value)?.try_to_string(env)?;
         Ok(Some((!text.is_empty()).then_some(text)))
     })
-    .unwrap_or(Some(None))
+    .unwrap_or(if incoming { None } else { Some(None) })
 }
 
 /// The picker's answer. The activity cannot call back into Rust, so it is polled; while waiting,
@@ -254,7 +267,7 @@ impl Future for PickFuture {
     type Output = Option<String>;
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match take_picked(&self.app) {
+        match take_picked(&self.app, false) {
             Some(answer) => Poll::Ready(answer),
             None => {
                 self.ctx.request_repaint_after(Duration::from_millis(200));
@@ -268,8 +281,20 @@ impl Future for PickFuture {
 fn install_viewport(app: &mut SolveApp, rs: &eframe::egui_wgpu::RenderState) {
     solidcraft_ui_egui::gpu::log_window_errors(rs);
     let _ = solidcraft_ui_egui::gpu::watch_window(rs, 1);
-    solidcraft_ui_egui::gpu::install_picture_renderer(rs);
     let backend = rs.adapter.get_info().backend;
+    if backend == eframe::wgpu::Backend::Gl {
+        // OpenGL has a single context. Saving and updating Home thumbnails
+        // can run on two different workers while the window still draws.
+        // Keep only the window on GL. Offscreen pictures use the CPU.
+        solidcraft_ui_egui::gpu::install_cpu_picture_renderer();
+    } else {
+        solidcraft_ui_egui::gpu::install_picture_renderer(rs);
+    }
+    app.services.graphics_backend = match backend {
+        eframe::wgpu::Backend::Vulkan => Some("vulkan"),
+        eframe::wgpu::Backend::Gl => Some("gl"),
+        _ => None,
+    };
     let depth = eframe::egui_wgpu::depth_format_from_bits(DEPTH_BITS, 0);
     let supported = solidcraft_ui_egui::gpu::supported_msaa_samples(&rs.adapter, &rs.device, rs.target_format, depth);
     let requested = solidcraft_ui_egui::gpu::scene_samples(backend, app.preferences.msaa, &supported);
@@ -290,6 +315,18 @@ impl eframe::App for Pocket {
             ctx.options_mut(|o| o.input_options.max_click_duration = limit);
         }
         self.app.logic(ctx);
+        // Never interrupt a preview, a picker, a recovery choice or an open
+        // dialog. Interactive Open adopts a new tab when a design is in use.
+        if self.app.ready_for_incoming_model() && ctx.memory(|m| m.top_modal_layer().is_none()) {
+            match take_picked(&self.window, true) {
+                Some(Some(path)) => {
+                    self.app.open_chosen_file(&path);
+                    ctx.request_repaint();
+                }
+                Some(None) => ctx.request_repaint_after(Duration::from_millis(160)),
+                None => {}
+            }
+        }
         if let Some(error) = self.save_error.borrow_mut().take() {
             self.app.set_status(error, true);
         }
@@ -326,6 +363,10 @@ impl eframe::App for Pocket {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(&mut touch::content_ui(ui));
+        #[cfg(target_arch = "x86_64")]
+        if let Some(last) = &mut self.checks {
+            report_controls(last, &self.app, ui.ctx().pixels_per_point());
+        }
         self.app.retain_view_pictures(frame.wgpu_render_state());
         // A field that takes focus by itself (a dimension while sketching, Extrude's distance, a
         // fillet radius) would raise the soft keyboard over half the screen and the next tap would
@@ -335,5 +376,65 @@ impl eframe::App for Pocket {
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(solidcraft_ui_egui::prefs::STORAGE_KEY, self.app.prefs());
+    }
+}
+
+/// On a disposable x86 emulator the test runner can opt in before launch
+/// through run-as and an app-private marker. Only fixed control identifiers
+/// and positions are reported. Never serialize text, design or file names.
+#[cfg(target_arch = "x86_64")]
+fn report_controls(last: &mut String, app: &SolveApp, scale: f32) {
+    use solidcraft_ui_egui::scenario;
+    use std::fmt::Write as _;
+    let mut line = format!(
+        "Tablet controls features={} dialog={} letters={}",
+        app.session.doc.features.len(),
+        u8::from(app.dialog.is_some()),
+        app.sbox.text.chars().count()
+    );
+    for key in [
+        "mesh_units:ok",
+        "mesh_units:cancel",
+        "import_options:ok",
+        "import_edit:body",
+        "import_edit:export",
+        "import_edit:more",
+        "import_edit:solid.move",
+        "import_edit:solid.scale",
+        "import_edit:solid.fillet",
+        "import_edit:solid.press_pull",
+        "import_edit:mesh.convert",
+        "import_edit:mesh.reduce",
+        "dialog:ok",
+        "dialog:cancel",
+        "dialog:X Distance",
+        "dialog:Scale factor",
+        "dialog:Retained percentage",
+        "dialog:Tolerance",
+        "home:export:stl",
+        "home:export:3mf",
+        "home:export:step",
+        "home:export:iges",
+        "home:export:mesh",
+        "home:export:obj",
+        "home:export:glb",
+        "home:export:3dm",
+        "home:export:usd",
+        "home:export:usdz",
+        "home:export:usda",
+        "home:export:usdc",
+        "tab:POCKETCAD_EDIT",
+        "tab:MODEL",
+        "bar:action:0",
+        "bar:action:1",
+        "bar:action:2",
+    ] {
+        if let Some(point) = scenario::handle_at(key).or_else(|| scenario::rect_of(key).map(|r| r.center())) {
+            let _ = write!(line, " {}={:.0},{:.0}", key.replace(' ', "_"), point.x * scale, point.y * scale);
+        }
+    }
+    if line != *last {
+        log::info!("{line}");
+        *last = line;
     }
 }
