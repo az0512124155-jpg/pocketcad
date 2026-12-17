@@ -203,7 +203,8 @@ jobs:
           java-version: 17
       - name: Read the captured dialog pixels
         if: matrix.scenario == 'files'
-        run: python3 -c 'import PIL.Image' || python3 -m pip install --only-binary=:all: Pillow
+        run: |
+          python3 -c 'import PIL.Image' || python3 -m pip install --only-binary=:all: Pillow
       - name: Start a clean tablet and exercise the signed APK
         env:
           DEVICE_API: ${{ matrix.scenario == 'compat' && '29' || '35' }}
