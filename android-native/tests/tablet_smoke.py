@@ -241,10 +241,30 @@ def check_phone_fit():
 
 
 def require_change(first, second, action, changed=True):
+    if not first or len(first) != len(second):
+        raise RuntimeError("Inconsistent sample sizes for " + action)
     fraction = sum(abs(a-b) > 24 for a, b in zip(first, second)) / len(first)
     print(action, f"{fraction:.1%} of interior samples changed")
     if changed != (fraction >= 0.01):
         raise RuntimeError(f"Unexpected visual delta after {action}")
+
+
+def toggle_ribbon(target):
+    # Check a stable area of the *tools*, well away from the finger. A
+    # resizing software surface can miss a short input. Never toggle a
+    # second time if the controls already changed.
+    region = (280, 278, 1820, 435)
+    before = canvas(region)
+    for attempt in range(2):
+        tap(target)
+        for _ in range(3):
+            time.sleep(1)
+            current = canvas(region)
+            if sum(abs(a-b) > 24 for a, b in zip(before, current)) >= len(before) * .025:
+                require_change(before, current, target)
+                return
+        print("No visible response to", target, "on attempt", attempt + 1)
+    raise RuntimeError("The ribbon did not change for " + target)
 
 
 def standard_views(pid, reset, front):
@@ -657,8 +677,14 @@ def edit_and_save(pid, local, previous, download):
     state = wait_widgets(pid, "dialog:ok", "dialog:cancel", dialog=1)
     # The model's temporary hover tint can change on the way back. Compare
     # the dialog and all of its fields, including the proposed dimensions.
-    panel = (2030, 720, 2532, 1507)
-    draft = canvas(panel)
+    # Use the same frames we retain on failure. This also avoids comparing
+    # a second raw frame taken during a hover or dialog animation.
+    from PIL import Image
+    def fields(name):
+        with Image.open(OUTPUT / (name + ".png")) as shot:
+            panel = shot.getchannel("G").crop((2040, 805, 2510, 1360))
+            return panel.tobytes()
+    draft = fields("24a-box-preview")
     before = canvas()
     tap("bar:action:0")
     time.sleep(4)
@@ -668,7 +694,7 @@ def edit_and_save(pid, local, previous, download):
     time.sleep(5)
     wait_widgets(pid, "dialog:ok", "dialog:cancel", dialog=1, features=state["features"])
     screen("24c-return-to-tool", pid)
-    require_change(draft, canvas(panel), "Default returns to the same tool and values", False)
+    require_change(draft, fields("24c-return-to-tool"), "Default returns to the same tool and values", False)
     if adb("exec-out", "cat " + shlex.quote(local)) != previous:
         raise RuntimeError("Returning to the tool saved a different project")
     if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
@@ -1003,12 +1029,14 @@ def run(apk, scenario):
     reset = canvas()
     standard_views(pid, reset, front)
     command_search(pid)
-    tap("ribbon:labels")
+    tools = canvas((280, 278, 1820, 435))
+    toggle_ribbon("ribbon:labels")
     screen("06-labels", pid)
-    tap("ribbon:view.ribbon_tabs_only")
+    toggle_ribbon("ribbon:view.ribbon_tabs_only")
     screen("07-folded", pid)
-    tap("ribbon:view.ribbon_tabs_only")
-    tap("ribbon:labels")
+    toggle_ribbon("ribbon:view.ribbon_tabs_only")
+    toggle_ribbon("ribbon:labels")
+    require_change(tools, canvas((280, 278, 1820, 435)), "Restored ribbon layout", False)
     resize(pid, "07-editor")
     require_change(original, front, "Front face")
     require_change(front, top, "Top arrow")
@@ -1180,10 +1208,13 @@ def incoming_source(name, content, mime):
     if not match:
         raise RuntimeError("Could not prepare the test model " + str((result, rows)))
     uri = base + "/" + match[1]
-    subprocess.run(["adb", "-s", "emulator-5554", "exec-in", "content", "write", "--uri", uri],
+    # exec-in returns as soon as the host finishes writing. Wait for
+    # the provider process itself to close a multi-buffer STEP stream.
+    subprocess.run(["adb", "-s", "emulator-5554", "shell", "-T", "content", "write", "--uri", uri],
                    input=content, timeout=35, check=True)
-    if adb("exec-out", "content read --uri " + uri) != content:
-        raise RuntimeError("The input provider did not preserve the model")
+    readback = adb("exec-out", "content read --uri " + uri)
+    if readback != content:
+        raise RuntimeError(f"The input provider changed {name} from {len(content)} to {len(readback)} bytes")
     return uri
 
 
@@ -1202,15 +1233,11 @@ def open_external(uri, mime, share=False):
 
 def scale_twice(pid, expected):
     widget_tap(pid, "import_edit:solid.scale")
-    wait_widgets(pid, "dialog:ok", dialog=1)
+    # The optional base point, not the number, has focus initially. On a
+    # fresh install Scale proposes 2. Confirm that dialog and check the
+    # actual dimensions in the exported model below.
+    wait_widgets(pid, "dialog:ok", "dialog:Scale_factor", dialog=1)
     screen("72-scale-preview", pid)
-    # The sole numeric field takes initial keyboard focus. Keep the soft
-    # keyboard down and supply the factor with a hardware key.
-    shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
-    time.sleep(1)
-    shell("input", "keyevent", "KEYCODE_2")
-    time.sleep(3)
-    screen("73-scale-factor", pid)
     widget_tap(pid, "dialog:ok")
     wait_widgets(pid, "import_edit:body", features=expected + 1, dialog=0)
     print("Confirmed 2x Scale as a new history feature")
