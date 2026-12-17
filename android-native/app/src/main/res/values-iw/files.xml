@@ -7,6 +7,8 @@
     <string name="search_empty">לא נמצאו קבצים מתאימים. אפשר לחפש לפי חלק מהשם או הסיומת.</string>
     <string name="copy_failed">לא ניתן לאמת את העותק. המקור נשאר ב־PocketCAD.</string>
     <string name="saved_local">נשמר ב־PocketCAD</string>
+    <string name="saved_version">העתקת הגרסה השמורה</string>
+    <string name="saved_version_info">%1$s\nכדי לכלול שינויים שטרם נשמרו, חוזרים לפרויקט ולוחצים קודם על שמירה.</string>
     <string name="copy_downloads">שמירת עותק בתיקיית PocketCAD בהורדות</string>
     <string name="copy_folder">שמירת עותק בתיקייה אחרת…</string>
     <string name="previous_action">העתקת הגרסה הקודמת…</string>

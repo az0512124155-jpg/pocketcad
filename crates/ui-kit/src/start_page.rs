@@ -115,6 +115,8 @@ pub struct Banner<'a, A> {
 pub struct Recent<'a, A> {
     pub title: Label<'a>,
     pub path: Label<'a>,
+    /// A short location can be more useful on the card than a generic kind.
+    pub show_path_on_card: bool,
     pub when: Label<'a>,
     pub kind: Label<'a>,
     /// What hovering the row says about the file's signing provenance, when it has any.
@@ -422,7 +424,7 @@ fn recent_item<A>(ui: &mut egui::Ui, id: &str, index: usize, row: Recent<'_, A>,
         title: &row.title,
         path: &row.path,
         when: &row.when,
-        workspace: &row.kind,
+        workspace: if width.is_some() && row.show_path_on_card { &row.path } else { &row.kind },
         thumbnail: row.thumbnail,
         thumbnail_failed: row.thumbnail_failed,
         security: row.security.as_deref(),
@@ -692,6 +694,7 @@ mod tests {
                     .map(|i| Recent {
                         title: format!("part {i}").into(),
                         path: "~/part".into(),
+                        show_path_on_card: false,
                         when: "Just now".into(),
                         kind: "Surface".into(),
                         security: None,

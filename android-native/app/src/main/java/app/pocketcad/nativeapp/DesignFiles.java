@@ -45,7 +45,9 @@ final class DesignFiles {
         int dot = name.lastIndexOf('.');
         String stem = dot > 0 ? name.substring(0, dot) : name;
         String suffix = (number > 0 ? " (" + number + ")" : "") + (dot > 0 ? name.substring(dot) : "");
-        int end = stem.length();
+        // Inspect only a bounded prefix of a provider's name.
+        int end = Math.min(stem.length(), NAME_BYTES);
+        if (end < stem.length() && Character.isHighSurrogate(stem.charAt(end - 1))) end--;
         while (end > 0 && (stem.substring(0, end) + suffix).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > NAME_BYTES) {
             end = stem.offsetByCodePoints(end, -1);
         }
@@ -100,21 +102,22 @@ final class DesignFiles {
         InputStream read() throws IOException;
     }
 
-    private static byte[] transfer(InputStream in, OutputStream out) throws IOException {
+    private static byte[] transfer(InputStream in, OutputStream out, long expected) throws IOException {
         if (in == null) throw new IOException("The document provider did not supply a stream");
         MessageDigest digest;
         try { digest = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException error) { throw new IOException(error); }
         byte[] block = new byte[65536];
         int count;
-        long bytes = 0;
+        long remaining = expected;
         while ((count = in.read(block)) != -1) {
             if (count == 0) throw new IOException("Stalled document stream");
+            if (count > remaining) throw new IOException("More data than the selected version");
             if (out != null) out.write(block, 0, count);
             digest.update(block, 0, count);
-            bytes += count;
+            remaining -= count;
         }
-        if (bytes == 0) throw new IOException("Empty document");
+        if (remaining != 0) throw new IOException("Incomplete document");
         return digest.digest();
     }
 
@@ -134,12 +137,12 @@ final class DesignFiles {
             }
             try (OutputStream out = dest.write()) {
                 if (out == null) throw new IOException("No destination stream");
-                original = transfer(in, out);
+                original = transfer(in, out, saved.bytes);
                 out.flush();
             }
         }
         try (InputStream in = dest.read()) {
-            if (!MessageDigest.isEqual(original, transfer(in, null))) throw new IOException("The saved copy is different");
+            if (!MessageDigest.isEqual(original, transfer(in, null, saved.bytes))) throw new IOException("The saved copy is different");
         }
     }
 
@@ -156,13 +159,17 @@ final class DesignFiles {
     // copies from damaging a previously imported design, even across provider accounts.
     static File receive(File parent, String raw, InputStream in) throws IOException {
         if (in == null) throw new IOException("Missing input stream");
+        // Keep space for the atomic writer's temporary name next to the
+        // editable copy. The original document keeps its full name.
+        String name = clean(raw);
+        if (canOpen(name) || isExport(name)) name = numbered(name, 0);
         Files.createDirectories(parent.toPath());
         Path dir = Files.createTempDirectory(parent.toPath(), "open-");
-        Path target = dir.resolve(clean(raw));
         try {
+            Path target = dir.resolve(name);
             // Never list a half-written import, even if the OS ends this process mid-copy.
             Path staging = dir.resolve(".partial");
-            Files.copy(in, staging);
+            if (Files.copy(in, staging) == 0) throw new IOException("Empty document");
             Files.move(staging,target,StandardCopyOption.ATOMIC_MOVE);
             return target.toFile();
         } catch (IOException | RuntimeException failure) {

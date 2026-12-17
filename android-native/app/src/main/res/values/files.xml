@@ -7,6 +7,8 @@
     <string name="search_empty">No matching files. Try part of the name or an extension.</string>
     <string name="copy_failed">Could not verify the copy. The original is still in PocketCAD.</string>
     <string name="saved_local">Saved in PocketCAD</string>
+    <string name="saved_version">Copy saved version</string>
+    <string name="saved_version_info">%1$s\nTo include unsaved changes, return to the project and tap Save first.</string>
     <string name="copy_downloads">Save a copy in Downloads › PocketCAD</string>
     <string name="copy_folder">Save a copy in another folder…</string>
     <string name="previous_action">Copy previous version…</string>

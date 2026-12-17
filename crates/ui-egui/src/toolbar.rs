@@ -1043,7 +1043,7 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
         #[cfg(target_os = "android")]
         "saved_files" => app.pick_saved_file(),
         #[cfg(target_os = "android")]
-        "copy_saved" if !app.file_picker_busy() => crate::save_job::offer_device_copy(app, current_saved_file(app)),
+        "copy_saved" if !app.file_picker_busy() => crate::save_job::offer_saved_version(app, current_saved_file(app)),
         "clear_recent" => FileAction::ClearRecent.run(app),
         "file.insert_step" => FileAction::Command("file.insert_step").run(app),
         "file.insert_mesh" => FileAction::Command("file.insert_mesh").run(app),

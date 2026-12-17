@@ -145,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [files, views, exports, locations, hebrew, compat, typing]
+        scenario: [files, views, exports, locations, hebrew, compat, typing, recovery, large]
     steps:
       - uses: actions/checkout@v4
       # A screen-test-only revision can reuse a signed build with the same app

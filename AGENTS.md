@@ -22,6 +22,7 @@ under LICENSE-BRAND: read it before any rebranding of user-visible names or icon
 ### What PocketCAD changed (keep this list current)
 | Change | Where |
 |---|---|
+| Android Home distinguishes a saved file from an imported copy, marks changes still in the editor and handles Android Back. Copy saved version shows the last write time and a separate notice from a new Save. | `crates/ui-egui/src/{home,lib,save_job,toolbar}.rs`, `crates/ui-kit/src/{start_page,file_view}.rs`, `apps/pocketcad-android/src/lib.rs`, `android-native/app/src/main/` |
 | Android selects a single rendering backend before a native window can be acquired. A Vulkan loader with no adapter falls back to GLES without both claiming the same window. | `vendor/egui/crates/egui-wgpu/src/setup.rs`, `apps/pocketcad-android/src/lib.rs` |
 | In portrait Android views, Fit adds up to 24 points of horizontal clearance for edge gestures while keeping the framing centre and manual zoom. | `crates/ui-egui/src/viewport_layout.rs` |
 | A manual Android Save, Save As or Save All with a previewable tool asks whether to return to editing or save just the confirmed model. Enter goes back to editing. Save All checks other tabs too. A pending request is tied to its design, separate from closing or recovery. | `crates/ui-egui/src/{toolbar,lib,documents}.rs`, `assets/locales/pending/pocketcad-saved-files.json` |

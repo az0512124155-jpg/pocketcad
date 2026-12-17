@@ -519,7 +519,7 @@ impl FileView {
                 ui,
                 Rect::from_min_max(pos2(path_left, content.top()), pos2((when_left - t.space_14).max(path_left), content.bottom())),
                 row.path,
-                FontId::monospace(t.font_body),
+                if crate::ribbon::TOUCH { FontId::proportional(t.font_label) } else { FontId::monospace(t.font_body) },
                 t.file_dim,
                 false,
                 true,

@@ -49,6 +49,8 @@ TARGETS = {
     "home:saved_files": (20, 616, 476, 704),
     "home:open_tile": (1220, 268, 1836, 436),
     "home:recent:0:more": (2376, 1018, 2464, 1106),
+    "recovery:0:recover": (946, 638, 1107, 734),
+    "recovery:0:discard": (1123, 638, 1277, 734),
     "menu:copy_saved": (2166, 1120, 2546, 1208),
     "home:save_as": (20, 938, 476, 1026),
     "home:export": (20, 1030, 476, 1118),
@@ -56,6 +58,7 @@ TARGETS = {
     "home:export:mesh": (1220, 337, 1836, 505),
     # 390 x 844 points at the same density, with the rail folded.
     "home:files": (373, 868, 593, 956),
+    "phone:save": (192, 4, 280, 92),
 }
 
 
@@ -121,7 +124,7 @@ def tap(name):
         surface = next(n for n in tree() if n.get("resource-id") == "android:id/content")
         x, y, r, b = bounds(surface)
         min_height = 620 if name.startswith("palette:") else 1350
-        width = 780 if name == "home:files" else 2560
+        width = 780 if name in ("home:files", "phone:save") else 2560
         if r - x != width or b - y < min_height:
             raise RuntimeError(f"Unexpected tablet bounds {bounds(surface)}")
         left, top, right, bottom = TARGETS[name]
@@ -501,6 +504,20 @@ def hebrew_scenario(pid):
     compare_design(original, saved)
     if adb("exec-out", "cat " + shlex.quote(target)) != original:
         raise RuntimeError("Opening and saving the download changed the external document")
+    if adb("exec-out", "cat " + shlex.quote(LOCAL + name)) != original:
+        raise RuntimeError("Saving the imported copy changed the same-name local project")
+    tap("bar:home")
+    time.sleep(4)
+    screen("59-imported-recent", pid)
+    tap("home:saved_files")
+    native_control("text:קבצים שמורים")
+    rows = tree()
+    names = [n.get("text") for n in rows if n.get("resource-id", "").endswith(":id/file_name")]
+    details = [n.get("text", "") for n in rows if n.get("resource-id", "").endswith(":id/file_details")]
+    if names != [name, name] or len(details) != 2 or sum("עותק מיובא" in s for s in details) != 1:
+        raise RuntimeError("The two same-name working files were not distinguished")
+    screen("59a-same-name-projects", pid)
+    tap("android:id/button2")
     print("Verified Hebrew filename, Android Files selection, working copy and independent download")
 
 
@@ -520,7 +537,7 @@ def name_copy(stem):
     tap("android:id/button1")
 
 
-def restart_and_reopen(pid, title, document, download):
+def restart(pid):
     # Only the disposable emulator created and checked in run() reaches here.
     shell("am", "force-stop", APP)
     shell("am", "start", "-W", "-n", APP + "/app.pocketcad.nativeapp.PocketActivity")
@@ -528,6 +545,11 @@ def restart_and_reopen(pid, title, document, download):
     if not new_pid or new_pid == pid:
         raise RuntimeError("The test activity did not restart")
     wait_for_screen(new_pid)
+    return new_pid
+
+
+def restart_and_reopen(pid, title, document, download):
+    new_pid = restart(pid)
     screen("21-restart", new_pid)
     tap("bar:home")
     tap("home:saved_files")
@@ -543,9 +565,7 @@ def restart_and_reopen(pid, title, document, download):
     return new_pid
 
 
-def edit_and_save(pid, local, previous, download):
-    # Exercise the actual command search and Save on an existing, reopened
-    # document. The download is a snapshot and must not be silently replaced.
+def box_preview(pid):
     tap("bar:search")
     tap("palette:editor")
     # Search for the visible Box tool. Commit its preview in the same
@@ -558,6 +578,32 @@ def edit_and_save(pid, local, previous, download):
     shell("input", "keyevent", "KEYCODE_ENTER")
     time.sleep(6)
     screen("24a-box-preview", pid)
+
+
+def commit_box(pid):
+    shell("input", "keyevent", "KEYCODE_ENTER")
+    for _ in range(25):
+        if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("Box preview was not committed before saving")
+    time.sleep(3)
+    screen("25-edited", pid)
+
+
+def existing_version(filename):
+    native_control("text:Copy saved version")
+    if native_control("id:file_name").get("text") != filename:
+        raise RuntimeError("Menu offered a copy of the wrong design")
+    if "unsaved changes" not in native_control("id:file_details").get("text", ""):
+        raise RuntimeError("A previous save must not look like a new save")
+
+
+def edit_and_save(pid, local, previous, download):
+    # Exercise the actual command search and Save on an existing, reopened
+    # document. The download is a snapshot and must not be silently replaced.
+    box_preview(pid)
     before = canvas()
     tap("bar:action:0")
     time.sleep(4)
@@ -571,17 +617,25 @@ def edit_and_save(pid, local, previous, download):
         raise RuntimeError("Returning to the tool saved a different project")
     if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
         raise RuntimeError("The save question should not commit the live preview")
-    shell("input", "keyevent", "KEYCODE_ENTER")
-    for _ in range(25):
-        if b"command solid.box" in adb("logcat", "--pid", pid, "-d", "-s", "PocketCAD:I"):
-            break
-        time.sleep(1)
-    else:
-        raise RuntimeError("Box preview was not committed before saving")
-    time.sleep(3)
-    screen("25-edited", pid)
+    commit_box(pid)
+    edited = canvas()
+    tap("bar:home")
+    time.sleep(5)
+    screen("25a-unsaved-home", pid)
+    require_change(edited, canvas(), "Home after an edit")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    wait_for_model()
+    screen("25b-returned", pid)
+    require_change(edited, canvas(), "Android Back resumes the edit", False)
+    tap("bar:file")
+    tap("file:copy_saved")
+    existing_version(Path(local).name)
+    screen("25c-existing-version", pid)
+    tap("text:Done")
+    if adb("exec-out", "cat " + shlex.quote(local)) != previous:
+        raise RuntimeError("Inspecting the saved version silently committed changes")
     tap("bar:action:0")
-    native_control("text:Done")
+    native_control("text:Saved in PocketCAD")
     screen("26-resaved", pid)
     tap("text:Done")
     old = read_design(previous)
@@ -664,6 +718,97 @@ def check_save_as(pid):
     return reopened
 
 
+def recovery_scenario(pid):
+    """Interrupt a real edit after autosave, before any explicit Save."""
+    box_preview(pid)
+    commit_box(pid)
+    for _ in range(35):
+        entries = shell("run-as", APP, "find", "files/recovery", "-type", "f").splitlines()
+        designs = [p for p in entries if re.fullmatch(r"files/recovery/[a-zA-Z0-9-]{1,64}\.sc", p)
+                   and p[:-3] + ".json" in entries]
+        if len(designs) == 1:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("Expected a single recoverable design after editing the sample")
+    path = designs[0]
+    previous = adb("exec-out", "run-as", APP, "cat", path)
+    record = json.loads(adb("exec-out", "run-as", APP, "cat", path[:-3] + ".json"))
+    model = read_design(previous)
+    if (record["name"] != "Sample Plate" or record["features"] != len(model["features"])
+            or not model["features"] or model["features"][-1]["type"] != "box"):
+        raise RuntimeError("Recovery did not record the new Box feature")
+    print("Autosaved sample with", record["features"], "features")
+    restarted = restart(pid)
+    screen("80-recover", restarted)
+    area = (850, 340, 1720, 1070)
+    prompt = canvas(area)
+    tap("recovery:0:discard")
+    time.sleep(3)
+    screen("81-review-discard", restarted)
+    require_change(prompt, canvas(area), "Review discard")
+    shell("input", "keyevent", "KEYCODE_ENTER")
+    time.sleep(6)
+    screen("82-cancel-discard", restarted)
+    if adb("exec-out", "run-as", APP, "cat", path) != previous:
+        raise RuntimeError("Default confirmation deleted or changed the autosave")
+    tap("recovery:0:recover")
+    wait_for_model()
+    screen("83-recovered", restarted)
+    tap("bar:home")
+    tap("home:save_as")
+    name_copy("RecoveredPlate")
+    native_control("text:Done")
+    screen("84-recovered-save", restarted)
+    name = "RecoveredPlate.sc"
+    saved = adb("exec-out", "cat", LOCAL + name)
+    compare_design(previous, saved)
+    confirm_download(restarted, name, saved, "85-recovered-copy")
+    tap("text:Done")
+    print("Verified recovery after process death, safe discard cancellation, Save As and public copy")
+    return restarted
+
+
+def large_type_scenario(pid):
+    """Use Hebrew Android dialogs on a phone with larger system text."""
+    phone = (780, 1688)
+    shell("wm", "size", "780x1688")
+    time.sleep(9)
+    if float(shell("settings", "get", "system", "font_scale")) < 1.29:
+        raise RuntimeError("Expected larger Android system text")
+    screen("90-phone", pid, phone)
+    check_phone_fit()
+    tap("phone:save")
+    native_control("android:id/button1")
+    time.sleep(3)
+    screen("91-large-name", pid, phone)
+    if wait_for_field() != "Sample Plate":
+        raise RuntimeError("The filename is not available to the keyboard")
+    name_copy("PocketLarge")
+    native_control("text:נשמר ב־PocketCAD")
+    filename = "PocketLarge.sc"
+    if native_control("id:file_name").get("text") != filename:
+        raise RuntimeError("The new name is missing from the save receipt")
+    def check_buttons(*names):
+        for name in names:
+            button = native_control(name)
+            x, y, right, bottom = bounds(button)
+            if (button.get("clickable") != "true" or x < 0 or right > phone[0] or y < 0 or
+                    bottom > phone[1] or min(right-x, bottom-y) < 96):
+                raise RuntimeError(f"Large type button {name} not usable at {bounds(button)}")
+    check_buttons("id:copy_downloads", "id:copy_folder")
+    screen("92-large-save", pid, phone)
+    tap("id:copy_downloads")
+    native_control("text:פתיחת ההורדות")
+    check_buttons("id:copy_downloads")
+    screen("93-large-download", pid, phone)
+    local = adb("exec-out", "cat", LOCAL + filename)
+    if not read_design(local)["features"] or adb("exec-out", "cat", PUBLIC + filename) != local:
+        raise RuntimeError("The public project is incomplete")
+    tap("text:סיום")
+    print("Verified large Hebrew save controls and matching public document")
+
+
 def compatibility_scenario(pid):
     # Oldest supported Android release. Exercise public storage through the
     # actual permission-free Download collection and Android's file manager.
@@ -689,7 +834,7 @@ def compatibility_scenario(pid):
 
 
 def run(apk, scenario):
-    if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat", "typing"):
+    if scenario not in ("files", "views", "exports", "locations", "hebrew", "compat", "typing", "recovery", "large"):
         raise RuntimeError("Unknown emulator scenario")
     adb("wait-for-device", timeout=150)
     for _ in range(120):
@@ -719,7 +864,9 @@ def run(apk, scenario):
             break
         time.sleep(1)
     print("Launch focus", focus)
-    if scenario == "hebrew":
+    if scenario == "large":
+        shell("settings", "put", "system", "font_scale", "1.3")
+    if scenario in ("hebrew", "large"):
         shell("cmd", "locale", "set-app-locales", APP, "--locales", "he-IL")
         print(shell("cmd", "locale", "get-app-locales", APP))
     print(shell("am", "start", "-W", "-n", APP + "/app.pocketcad.nativeapp.PocketActivity"))
@@ -743,6 +890,14 @@ def run(apk, scenario):
     screen("02-model", pid)
     if scenario == "typing":
         typing_scenario(pid)
+        check_crashes(pid)
+        return
+    if scenario == "recovery":
+        restarted = recovery_scenario(pid)
+        check_crashes(pid, restarted)
+        return
+    if scenario == "large":
+        large_type_scenario(pid)
         check_crashes(pid)
         return
     if scenario == "compat":
@@ -871,8 +1026,7 @@ def location_scenario(pid):
     tap("bar:file")
     screen("39-file-menu", pid)
     tap("file:copy_saved")
-    if native_control("id:file_name").get("text") != filename:
-        raise RuntimeError("File menu offered a copy of the wrong design")
+    existing_version(filename)
     screen("39a-quick-copy", pid)
     tap("text:Done")
     tap("bar:home")
@@ -881,7 +1035,7 @@ def location_scenario(pid):
     time.sleep(3)
     screen("40-recent-menu", pid)
     tap("menu:copy_saved")
-    native_control("text:Done")
+    existing_version(filename)
     screen("41-recent-copy", pid)
     tap("text:Save a copy in another folder…")
     system_snapshot("42-choose-folder")

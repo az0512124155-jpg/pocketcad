@@ -2,6 +2,7 @@
   "ar": {
     "home.copy_saved": "نسخ الإصدار المحفوظ…",
     "home.saved_files": "الملفات المحفوظة",
+    "home.imported_copy": "نسخة مستوردة",
     "home.preview_title": "هل تريد الحفظ من دون المعاينة؟",
     "home.preview_detail": "يحتوي الملف على التغييرات المؤكدة فقط. لتضمين المعاينة، ارجع إلى التحرير وأكّد التغيير ثم احفظ من جديد.",
     "home.preview_save": "حفظ من دون المعاينة",
@@ -11,6 +12,7 @@
   "de": {
     "home.copy_saved": "Gespeicherte Version kopieren…",
     "home.saved_files": "Gespeicherte Dateien",
+    "home.imported_copy": "Importierte Kopie",
     "home.preview_title": "Ohne Vorschau speichern?",
     "home.preview_detail": "Die Datei enthält nur bestätigte Änderungen. Um die Vorschau zu übernehmen, kehre zur Bearbeitung zurück, bestätige die Änderung und speichere erneut.",
     "home.preview_save": "Ohne Vorschau speichern",
@@ -20,6 +22,7 @@
   "en": {
     "home.copy_saved": "Copy saved version…",
     "home.saved_files": "Saved files",
+    "home.imported_copy": "Imported copy",
     "home.preview_title": "Save without the preview?",
     "home.preview_detail": "Only confirmed changes go into the file. To include the preview, return to editing, confirm the change and save again.",
     "home.preview_save": "Save without preview",
@@ -29,6 +32,7 @@
   "he": {
     "home.copy_saved": "העתקת הגרסה השמורה…",
     "home.saved_files": "קבצים שמורים",
+    "home.imported_copy": "עותק מיובא",
     "home.preview_title": "לשמור בלי התצוגה המקדימה?",
     "home.preview_detail": "רק שינויים שאושרו יישמרו בקובץ. כדי לכלול את השינוי שמוצג בתצוגה המקדימה, חזרו לעריכה, אשרו אותו ושמרו שוב.",
     "home.preview_save": "שמירה בלי התצוגה המקדימה",
@@ -38,6 +42,7 @@
   "ja": {
     "home.copy_saved": "保存したバージョンをコピー…",
     "home.saved_files": "保存したファイル",
+    "home.imported_copy": "インポートしたコピー",
     "home.preview_title": "プレビューを含めずに保存しますか？",
     "home.preview_detail": "確定済みの変更のみが保存されます。プレビューを含めるには、編集に戻って変更を確定し、もう一度保存してください。",
     "home.preview_save": "プレビューなしで保存",
@@ -47,6 +52,7 @@
   "ko": {
     "home.copy_saved": "저장한 버전 복사…",
     "home.saved_files": "저장한 파일",
+    "home.imported_copy": "가져온 사본",
     "home.preview_title": "미리보기 없이 저장할까요?",
     "home.preview_detail": "확정한 변경 사항만 파일에 저장됩니다. 미리보기를 포함하려면 편집으로 돌아가 변경 사항을 확정한 뒤 다시 저장하세요.",
     "home.preview_save": "미리보기 없이 저장",
@@ -56,6 +62,7 @@
   "vi": {
     "home.copy_saved": "Sao chép phiên bản đã lưu…",
     "home.saved_files": "Tệp đã lưu",
+    "home.imported_copy": "Bản sao đã nhập",
     "home.preview_title": "Lưu mà không bao gồm bản xem trước?",
     "home.preview_detail": "Tệp chỉ chứa các thay đổi đã xác nhận. Để lưu cả bản xem trước, hãy quay lại chỉnh sửa, xác nhận thay đổi rồi lưu lại.",
     "home.preview_save": "Lưu không kèm bản xem trước",
@@ -65,6 +72,7 @@
   "zh": {
     "home.copy_saved": "复制已保存的版本…",
     "home.saved_files": "已保存的文件",
+    "home.imported_copy": "导入的副本",
     "home.preview_title": "保存时不包含预览？",
     "home.preview_detail": "文件仅包含已确认的更改。若要保留预览中的更改，请返回编辑并确认更改，然后重新保存。",
     "home.preview_save": "不含预览保存",

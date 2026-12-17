@@ -693,6 +693,14 @@ impl Default for UiState {
     }
 }
 
+/// Copying an existing version is not a new Save. The Android host must
+/// distinguish them even when they both refer to the same local file.
+#[cfg(target_os = "android")]
+pub enum DeviceCopy<'a> {
+    Written(&'a str),
+    SavedVersion(&'a str),
+}
+
 /// Host services injected by the app so this crate stays portable.
 #[derive(Default)]
 pub struct Services {
@@ -780,9 +788,9 @@ pub struct Services {
     /// Show Android's app-local designs and exports for copying to a user-selected location.
     #[cfg(target_os = "android")]
     pub saved_files: Option<Box<dyn Fn() -> Option<FilePickerFuture>>>,
-    /// Offer a device copy after a requested design save or export has completed.
+    /// Offer an independent copy of a completed file in shared device storage.
     #[cfg(target_os = "android")]
-    pub file_written: Option<Box<dyn Fn(&str)>>,
+    pub file_copy: Option<Box<dyn Fn(DeviceCopy<'_>)>>,
     /// Where the ticket server's sign-in is kept: the system keyring (the browser's storage on
     /// the web). Never a plain file.
     pub ticket_secrets: Option<std::sync::Arc<dyn agent_chat::backend::Secrets>>,
@@ -6768,14 +6776,48 @@ pub fn command_label(id: &str) -> &str {
 /// path is not a usable location in most Android file managers.
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_working_name(path: &str) -> Option<&str> {
+    android_working_file(path).map(|(name, _)| name)
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkingLocation {
+    Saved,
+    Imported,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn android_working_file(path: &str) -> Option<(&str, WorkingLocation)> {
     let (base, relative) = path.rsplit_once("/files/")?;
     let app = base.rsplit('/').next()?;
     if app != "app.pocketcad.native" && !app.starts_with("app.pocketcad.native.") {
         return None;
     }
-    let name =
-        if let Some(file) = relative.strip_prefix("PocketCAD/") { file } else { relative.strip_prefix("design-imports/open-")?.split_once('/')?.1 };
-    (!name.is_empty() && !name.starts_with('.') && !name.contains('/')).then_some(name)
+    let (name, location) = if let Some(file) = relative.strip_prefix("PocketCAD/") {
+        (file, WorkingLocation::Saved)
+    } else {
+        let (folder, file) = relative.strip_prefix("design-imports/open-")?.split_once('/')?;
+        if folder.is_empty() {
+            return None;
+        }
+        (file, WorkingLocation::Imported)
+    };
+    (!name.is_empty() && !name.starts_with('.') && !name.contains('/')).then_some((name, location))
+}
+
+#[test]
+fn android_recents_distinguish_two_copies_with_the_same_name() {
+    assert_eq!(
+        android_working_file("/storage/emulated/0/Android/data/app.pocketcad.native.v61/files/PocketCAD/plate.sc"),
+        Some(("plate.sc", WorkingLocation::Saved))
+    );
+    assert_eq!(
+        android_working_file("/data/user/0/app.pocketcad.native.v61/files/design-imports/open-2/plate.sc"),
+        Some(("plate.sc", WorkingLocation::Imported))
+    );
+    for path in ["design-imports/open-/plate.sc", "design-imports/open-2/.partial", "recovery/plate.sc", "PocketCAD/sub/plate.sc"] {
+        assert_eq!(android_working_file(&format!("/data/user/0/app.pocketcad.native.v61/files/{path}")), None);
+    }
 }
 
 fn saved_location<'a>(_app: &SolveApp, path: &'a str) -> std::borrow::Cow<'a, str> {

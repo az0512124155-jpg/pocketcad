@@ -1089,14 +1089,27 @@ fn recent_entry<'a>(app: &'a SolveApp, index: usize, path: &'a str) -> start_pag
     let title = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |name| name.to_string_lossy());
     let missing = !available(app, path);
     let current = app.session.path.as_deref() == Some(path);
-    let when = if missing && !current && crate::prefs::TABLET_DEFAULTS {
+    let when = if cfg!(target_os = "android") && current && app.session.is_dirty() {
+        tr!(app, "document.tab_unsaved_changes").to_string()
+    } else if missing && !current && crate::prefs::TABLET_DEFAULTS {
         tr!(app, "home.missing").to_string()
     } else if current {
         tr!(app, "home.open_now").to_string()
     } else {
         recent_time(app, path)
     };
-    let shown_path: start_page::Label<'a> = if missing {
+    // The Android path is hidden and would just repeat the title. Show where
+    // the working copy came from, keeping the real path for opening and saving.
+    #[cfg(target_os = "android")]
+    let place = crate::android_working_file(path).map(|(_, location)| match location {
+        crate::WorkingLocation::Imported => tr!(app, "home.imported_copy"),
+        crate::WorkingLocation::Saved => tr!(app, "home.saved_files"),
+    });
+    #[cfg(not(target_os = "android"))]
+    let place: Option<&str> = None;
+    let shown_path: start_page::Label<'a> = if let Some(label) = place {
+        label.into()
+    } else if missing {
         format!("{} · {}", tr!(app, "home.missing"), friendly_path(path)).into()
     } else if path.starts_with("/disk/") {
         app.tr_label("On your computer").into()
@@ -1130,6 +1143,7 @@ fn recent_entry<'a>(app: &'a SolveApp, index: usize, path: &'a str) -> start_pag
     start_page::Recent {
         title,
         path: shown_path,
+        show_path_on_card: place.is_some() && !missing && kind == tr!(app, "home.design_workspace"),
         when: when.into(),
         kind: kind.into(),
         security: security.map(Into::into),
@@ -1380,7 +1394,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, action: FileAction) {
         #[cfg(target_os = "android")]
         FileAction::CopySaved(index) => {
             if let Some(path) = app.home.recent.get(index) {
-                crate::save_job::offer_device_copy(app, Some(path));
+                crate::save_job::offer_saved_version(app, Some(path));
             }
         }
         FileAction::ShowInFolder(index) => {

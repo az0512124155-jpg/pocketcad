@@ -46,23 +46,29 @@ public class PocketActivity extends NativeActivity {
 
     /** Called by the foreground native job only after a successful local write.
      * A device copy is opt-in and always starts from the finished working file. */
-    public void fileWritten(String path) {
+    public void fileWritten(String path) { showCopy(path, false); }
+
+    /** A user asked for the on-disk version. No save was performed. */
+    public void savedVersion(String path) { showCopy(path, true); }
+
+    private void showCopy(String path, boolean existing) {
         IO.execute(() -> {
             File source = new File(path);
+            int error = existing ? R.string.open_failed : R.string.local_unverified;
             try {
                 File shared = getExternalFilesDir(null);
                 if (!DesignFiles.isSavedFile(source, shared == null ? null : new File(shared, "PocketCAD"),
                         new File(getFilesDir(), "PocketCAD"), imports())) {
-                    notice(R.string.local_unverified);
+                    notice(error);
                     return;
                 }
                 DesignFiles.Saved saved = new DesignFiles.Saved(source);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed() || pendingCopy != null) return;
-                    new FileDialog(saved, null).show();
+                    new FileDialog(saved, null, existing).show();
                 });
             } catch (IOException | RuntimeException failure) {
-                notice(R.string.local_unverified);
+                notice(error);
             }
         });
     }
@@ -85,6 +91,10 @@ public class PocketActivity extends NativeActivity {
         private final boolean canOpen;
 
         FileDialog(DesignFiles.Saved saved, Runnable back) {
+            this(saved, back, false);
+        }
+
+        FileDialog(DesignFiles.Saved saved, Runnable back, boolean existing) {
             boolean fromPicker = back != null;
             this.saved = saved;
             copyName = saved.copyName(getString(R.string.previous_version));
@@ -98,11 +108,18 @@ public class PocketActivity extends NativeActivity {
             progress = panel.findViewById(R.id.copy_progress);
             name.setText(copyName);
             DateFormat date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM);
-            details.setText(getString(saved.original == null ? R.string.location : R.string.previous_info,
-                    fileDetails(saved, date)));
+            int title = fromPicker ? R.string.files_title : R.string.saved_local;
+            int info = R.string.location;
+            if (saved.original != null) {
+                title = R.string.previous_version;
+                info = R.string.previous_info;
+            } else if (existing) {
+                title = R.string.saved_version;
+                info = R.string.saved_version_info;
+            }
+            details.setText(getString(info, fileDetails(saved, date)));
             AlertDialog.Builder builder = new AlertDialog.Builder(PocketActivity.this)
-                    .setTitle(saved.original != null ? R.string.previous_version
-                            : (fromPicker ? R.string.files_title : R.string.saved_local))
+                    .setTitle(title)
                     .setView(panel)
                     .setNegativeButton(R.string.done, (d, which) -> { if (fromPicker) complete(""); })
                     .setOnCancelListener(d -> {

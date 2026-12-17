@@ -7,6 +7,8 @@
     <string name="search_empty">Keine Treffer. Nach einem Teil des Namens oder einer Dateiendung suchen.</string>
     <string name="copy_failed">Kopie konnte nicht geprüft werden. Das Original bleibt in PocketCAD.</string>
     <string name="saved_local">In PocketCAD gespeichert</string>
+    <string name="saved_version">Gespeicherte Version kopieren</string>
+    <string name="saved_version_info">%1$s\nUm neue Änderungen zu übernehmen, kehre zuerst zum Projekt zurück und tippe auf Speichern.</string>
     <string name="copy_downloads">Kopie in Downloads › PocketCAD speichern</string>
     <string name="copy_folder">Kopie in anderem Ordner speichern…</string>
     <string name="previous_action">Vorherige Version kopieren…</string>

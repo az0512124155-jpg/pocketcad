@@ -39,7 +39,7 @@ pub(crate) fn content_ui(ui: &mut egui::Ui) -> egui::Ui {
     content
 }
 
-/// Android Back arrives as BrowserBack. Give a foreground menu, search or modal
+/// Android Back arrives as BrowserBack. Give Home, a foreground menu, search or modal
 /// the same cancellation path as Escape. Outside those surfaces preserve Back
 /// for editing in place. Holding the key must not dismiss the next surface.
 pub(crate) fn overlay_back(raw: &mut egui::RawInput, dismissing: &mut bool, overlay: impl Fn() -> bool) {

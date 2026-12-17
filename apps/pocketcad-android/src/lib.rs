@@ -92,8 +92,8 @@ impl Pocket {
         let files_app = picker_app.clone();
         let files_ctx = cc.egui_ctx.clone();
         let receipt = picker_app.clone();
-        services.file_written = Some(Box::new(move |path| {
-            if launch_picker(&receipt, Picker::Written(path)).is_none() {
+        services.file_copy = Some(Box::new(move |copy| {
+            if launch_picker(&receipt, Picker::Copy(copy)).is_none() {
                 log::warn!("Could not offer a copy of the saved file");
             }
         }));
@@ -190,7 +190,7 @@ enum Picker<'a> {
     Open,
     Saved,
     Name(&'a str),
-    Written(&'a str),
+    Copy(solidcraft_ui_egui::DeviceCopy<'a>),
 }
 
 /// Launch the requested Java file flow. None if the call failed.
@@ -206,9 +206,13 @@ fn launch_picker(app: &AndroidApp, picker: Picker<'_>) -> Option<()> {
                 let label = env.new_string(name)?;
                 env.call_method(&activity, jni_str!("saveName"), jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&label)])?;
             }
-            Picker::Written(path) => {
+            Picker::Copy(copy) => {
+                let (method, path) = match copy {
+                    solidcraft_ui_egui::DeviceCopy::Written(path) => (jni_str!("fileWritten"), path),
+                    solidcraft_ui_egui::DeviceCopy::SavedVersion(path) => (jni_str!("savedVersion"), path),
+                };
                 let file = env.new_string(path)?;
-                env.call_method(&activity, jni_str!("fileWritten"), jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&file)])?;
+                env.call_method(&activity, method, jni_sig!("(Ljava/lang/String;)V"), &[jni::JValue::from(&file)])?;
             }
             Picker::Open | Picker::Saved => {
                 let method = if matches!(picker, Picker::Saved) { jni_str!("savedFiles") } else { jni_str!("pickFile") };
@@ -311,7 +315,8 @@ impl eframe::App for Pocket {
         }
         touch::cancel_pointer(ctx, raw);
         touch::overlay_back(raw, &mut self.dismissing, || {
-            self.app.ui.palette_open
+            self.app.home.open
+                || self.app.ui.palette_open
                 || solidcraft_ui_egui::ui_kit::Menu::any_open(ctx)
                 || egui::Popup::is_any_open(ctx)
                 || ctx.memory(|memory| memory.top_modal_layer().is_some())

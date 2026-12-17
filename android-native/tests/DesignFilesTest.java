@@ -34,6 +34,7 @@ public class DesignFilesTest {
             if (mode.equals("missing read")) return null;
             byte[] data = written.toByteArray();
             if (mode.equals("truncated")) data = Arrays.copyOf(data, data.length-1);
+            if (mode.equals("extra data")) data = Arrays.copyOf(data, data.length+1);
             if (mode.equals("corrupt")) data[data.length/2] ^= 1;
             if (mode.equals("empty")) data = new byte[0];
             return new ByteArrayInputStream(data);
@@ -50,7 +51,7 @@ public class DesignFilesTest {
         DesignFiles.Saved selected = new DesignFiles.Saved(working);
         DesignFiles.copyVerified(selected, result);
         check(Arrays.equals(result.written.toByteArray(), bytes), "verified a multi-block copy");
-        for (String mode : Arrays.asList("truncated", "corrupt", "missing output", "failed close", "empty", "missing read", "write interrupted")) {
+        for (String mode : Arrays.asList("truncated", "extra data", "corrupt", "missing output", "failed close", "empty", "missing read", "write interrupted")) {
             try {
                 DesignFiles.copyVerified(selected, new TestDestination(mode));
                 throw new AssertionError("Accepted " + mode);
@@ -201,6 +202,19 @@ public class DesignFilesTest {
             check(first.getPath().equals(channel.take()) && channel.take()==null,"worker result consumed once");
             versions(root, first, second);
             verifiedCopies(root, first);
+            File separate = root.resolve("long-imports").toFile();
+            String stem = "א".repeat(104) + "🔵".repeat(8);
+            byte[] input = {5,7,9};
+            File imported = DesignFiles.receive(separate, stem + ".sc", new ByteArrayInputStream(input));
+            check(imported.getName().equals("א".repeat(104) + "🔵.sc"), "long import remains editable without splitting a character");
+            check(DesignFiles.withSuffix(imported.getName(), ".sc").equals(imported.getName()), "import can be saved again");
+            check(Arrays.equals(Files.readAllBytes(imported.toPath()), input), "shortening only changed the working name");
+            try {
+                DesignFiles.receive(separate, "empty.sc", new ByteArrayInputStream(new byte[0]));
+                throw new AssertionError("Empty document should not open");
+            } catch (IOException empty) {
+                check(DesignFiles.list(separate).size() == 1 && separate.listFiles().length == 1, "empty import left no working file or directory");
+            }
         } finally {
             try (java.util.stream.Stream<Path> files = Files.walk(root)) {
                 for (Path entry : files.sorted(Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList())) Files.delete(entry);
