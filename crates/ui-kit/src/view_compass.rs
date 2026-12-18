@@ -311,6 +311,12 @@ struct CubeFace {
     normal: [f64; 3],
     corners: [Pos2; 4],
     centre: Pos2,
+    /// Screen vectors of one text pixel along the face's own reading direction (right, down),
+    /// so a label is laid on the face plane and turns with the cube instead of floating over it.
+    right: egui::Vec2,
+    down: egui::Vec2,
+    /// The face's edge in pixels when square-on.
+    side: f32,
 }
 
 /// The four corners of the face with outward normal `n`, in order around it (unit cube).
@@ -338,7 +344,14 @@ fn cube_faces(axes: &ViewAxes, c: Pos2, half: f32) -> Vec<CubeFace> {
         .filter(|(_, n)| axes.pose(*n).1 > EDGE_ON_DEPTH)
         .map(|&(name, normal)| {
             let corners = face_corners(normal).map(screen);
-            CubeFace { name, normal, corners, centre: screen(normal) }
+            // Text reads upright from outside: world up on the sides, +Y on the top and bottom.
+            let up = if normal[2].abs() > 0.5 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+            let right = [up[1] * normal[2] - up[2] * normal[1], up[2] * normal[0] - up[0] * normal[2], up[0] * normal[1] - up[1] * normal[0]];
+            let on_screen = |v: [f64; 3]| {
+                let ([x, y], _) = axes.pose(v);
+                vec2(x as f32, y as f32)
+            };
+            CubeFace { name, normal, corners, centre: screen(normal), right: on_screen(right), down: on_screen(up.map(|k| -k)), side: 2.0 * half }
         })
         .collect()
 }
@@ -411,32 +424,33 @@ impl Cube {
     }
 }
 
-fn contains_label(face: &CubeFace, rect: Rect) -> bool {
-    [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].into_iter().all(|p| inside_quad(&face.corners, p))
+/// Lay `text` on the face plane: every glyph vertex goes through the face's own screen basis, so the
+/// letters foreshorten and turn with the face like paint on a real cube. False when it is too wide.
+fn glue_label(painter: &egui::Painter, face: &CubeFace, text: &str, points: f32, t: &Tokens) -> bool {
+    let galley = painter.layout_no_wrap(text.to_owned(), crate::type_face::semibold(points), t.text);
+    let size = galley.size();
+    if size.x > face.side * 0.84 {
+        return false;
+    }
+    // The block (text plus its axis-coloured underline) is centred on the face.
+    let origin = vec2(-size.x / 2.0, -size.y / 2.0 - 2.0);
+    let place = |p: egui::Vec2| face.centre + face.right * p.x + face.down * p.y;
+    for row in &galley.rows {
+        let mut mesh = row.row.visuals.mesh.clone();
+        for v in &mut mesh.vertices {
+            v.pos = place(v.pos.to_vec2() + row.pos.to_vec2() + origin).to_pos2();
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    let (w, y) = (6.0, size.y / 2.0 - 0.5);
+    let mark = [vec2(-w, y), vec2(w, y), vec2(w, y + 2.0), vec2(-w, y + 2.0)].map(|p| place(p).to_pos2());
+    painter.add(egui::Shape::convex_polygon(mark.to_vec(), axis_color(t, face.normal), Stroke::NONE));
+    true
 }
 
-/// Keep letters clear of the seams. Oblique, narrow or long translated labels
-/// can use the signed axis; an edge-on sliver is left unlabelled.
-fn cube_label(painter: &egui::Painter, face: &CubeFace, label: &str, straight: bool, t: &Tokens) {
-    let size = if straight {
-        14.0
-    } else if Rect::from_points(&face.corners).width() < 32.0 {
-        10.5
-    } else {
-        11.5
-    };
-    for (text, points) in [(label, size), (face.name, 10.5)] {
-        let galley = painter.layout_no_wrap(text.to_owned(), crate::type_face::semibold(points), t.text);
-        let rect = Rect::from_center_size(face.centre, galley.size());
-        if !contains_label(face, rect.expand(0.75)) {
-            continue;
-        }
-        painter.galley(rect.min, galley, t.text);
-        let mark = Rect::from_center_size(rect.center_bottom() + vec2(0.0, 2.0), vec2(if straight { 14.0 } else { 10.0 }, 2.0));
-        if contains_label(face, mark.expand(1.0)) {
-            painter.rect_filled(mark, 1.0, axis_color(t, face.normal));
-        }
-        break;
+fn cube_label(painter: &egui::Painter, face: &CubeFace, label: &str, t: &Tokens) {
+    if !glue_label(painter, face, label, 13.0, t) {
+        glue_label(painter, face, face.name, 11.0, t);
     }
 }
 
@@ -449,7 +463,6 @@ pub fn show_cube(ui: &mut egui::Ui, compass: &Compass, extent: f32) -> Option<Vi
     let target = compass.hover.filter(|_| !compass.orbiting).and_then(|p| cube.target(p));
     let base = t.panel.to_opaque();
     let tint = |k| base.lerp_to_gamma(t.text.to_opaque(), k);
-    let straight = cube.faces.len() == 1;
     for face in &cube.faces {
         let hot = target == Some(ViewAction::Snap { axis: face.name, direction: face.normal });
         let (id, shade) = match face.name {
@@ -462,8 +475,8 @@ pub fn show_cube(ui: &mut egui::Ui, compass: &Compass, extent: f32) -> Option<Vi
         };
         let fill = if hot { base.lerp_to_gamma(t.accent, 0.24) } else { tint(shade) };
         painter.add(egui::Shape::convex_polygon(face.corners.to_vec(), fill, Stroke::new(1.0, tint(0.43))));
-        if compass.axes.pose(face.normal).1 > 0.19 {
-            cube_label(&painter, face, solidcraft_ui_text::tr_by_id(id), straight, &t);
+        if compass.axes.pose(face.normal).1 > 0.12 {
+            cube_label(&painter, face, solidcraft_ui_text::tr_by_id(id), &t);
         }
         solidcraft_ui_registry::publish_handle(&format!("axis_view:{}", face.name), face.centre);
     }
@@ -623,6 +636,20 @@ mod cube_tests {
         assert_eq!(faces[0].name, "-Y");
         assert!(inside_quad(&faces[0].corners, faces[0].centre));
         assert!(!inside_quad(&faces[0].corners, Pos2::new(0.0, 0.0)));
+    }
+
+    /// Text is laid on the face plane: square-on it reads left to right and top to bottom, and
+    /// on a turned cube its basis turns with the face instead of staying screen-aligned.
+    #[test]
+    fn labels_share_the_faces_own_basis() {
+        let front = &cube_faces(&FRONT, Pos2::ZERO, 26.0)[0];
+        assert!((front.right - vec2(1.0, 0.0)).length() < 1e-6 && (front.down - vec2(0.0, 1.0)).length() < 1e-6);
+        assert_eq!(front.side, 52.0);
+        let (s, c) = 30.0_f64.to_radians().sin_cos();
+        let turned = ViewAxes { right: [c, s, 0.0], up: [0.0, 0.0, 1.0], back: [s, -c, 0.0] };
+        let faces = cube_faces(&turned, Pos2::ZERO, 26.0);
+        let face = faces.iter().find(|f| f.name == "-Y").expect("front stays visible");
+        assert!(face.right.x < 1.0 && face.right.x > 0.0 && face.down.y > 0.99);
     }
 }
 
